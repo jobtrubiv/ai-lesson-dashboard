@@ -510,13 +510,8 @@
       <div class="status-line" id="tools-status"></div>
       <div class="answer empty" id="tools-answer">Здесь появится ответ нейросети.</div>
 
-      <!-- Трейс вызова инструмента (скрыт если инструмент не вызывался) -->
-      <div class="tool-trace" id="tools-trace" hidden>
-        <div class="tool-trace-label call">Вызов инструмента (ответ модели на шаге 1)</div>
-        <pre class="tool-trace-pre call" id="tools-trace-call"></pre>
-        <div class="tool-trace-label result" style="margin-top:10px">Результат выполнения (отправлен модели на шаге 2)</div>
-        <pre class="tool-trace-pre result" id="tools-trace-result"></pre>
-      </div>
+      <!-- Трейс вызова инструментов (заполняется динамически) -->
+      <div class="tool-trace" id="tools-trace" hidden></div>
 
       <div class="stats">
         <div class="stat"><div class="k">Запрос</div><div class="v" id="tools-stat-sent">—</div></div>
@@ -760,7 +755,8 @@ $('history-clear').addEventListener('click', () => {
 });
 
 // ===== ВКЛАДКА 4: АГЕНТЫ =====
-let agentFiles = [], selectedAgentIdx = null;
+let agentFiles = [];
+const selectedAgents = new Set();
 
 async function loadAgents() {
   try {
@@ -770,7 +766,7 @@ async function loadAgents() {
   } catch (_) {
     agentFiles = [];
   }
-  renderFileButtons('agents', agentFiles, () => selectedAgentIdx, v => { selectedAgentIdx = v; }, 'Агент: ');
+  renderFileButtons('agents', agentFiles, selectedAgents, 'Агент: ');
 }
 
 $('agents-btn').addEventListener('click', async () => {
@@ -782,15 +778,19 @@ $('agents-btn').addEventListener('click', async () => {
   if (!model)   { setStatus('agents-status', 'Укажите название модели наверху.', 'err'); return; }
   if (!prompt.trim()) { setStatus('agents-status', 'Введите промпт.', 'err'); return; }
 
-  const messages = selectedAgentIdx !== null
-    ? [{ role: 'system', content: agentFiles[selectedAgentIdx].content }, { role: 'user', content: prompt }]
-    : [{ role: 'user', content: prompt }];
+  const messages = [];
+  if (selectedAgents.size > 0) {
+    const combined = [...selectedAgents].map(i => agentFiles[i].content).join('\n\n---\n\n');
+    messages.push({ role: 'system', content: combined });
+  }
+  messages.push({ role: 'user', content: prompt });
 
   await sendWithMessages('agents', { address, model, messages, temperature: temp });
 });
 
 // ===== ВКЛАДКА 5: ИНСТРУМЕНТЫ =====
-let toolFiles = [], selectedToolIdx = null;
+let toolFiles = [];
+const selectedTools = new Set();
 
 async function loadTools() {
   try {
@@ -800,7 +800,7 @@ async function loadTools() {
   } catch (_) {
     toolFiles = [];
   }
-  renderFileButtons('tools', toolFiles, () => selectedToolIdx, v => { selectedToolIdx = v; }, 'Инструмент: ');
+  renderFileButtons('tools', toolFiles, selectedTools, 'Инструмент: ');
 }
 
 $('tools-btn').addEventListener('click', async () => {
@@ -819,10 +819,10 @@ $('tools-btn').addEventListener('click', async () => {
   $('tools-trace').hidden = true;
   setStatus('tools-status', 'Запрос отправлен, нейросеть думает…', '');
 
-  const toolSelected = selectedToolIdx !== null;
+  const toolSelected = selectedTools.size > 0;
   const endpoint = toolSelected ? '/api/tool-chat' : '/api/chat';
   const reqBody  = toolSelected
-    ? { address, model, tool: toolFiles[selectedToolIdx].name, prompt, temperature: temp }
+    ? { address, model, tools: [...selectedTools].map(i => toolFiles[i].name), prompt, temperature: temp }
     : { address, model, prompt, temperature: temp };
 
   try {
@@ -837,11 +837,17 @@ $('tools-btn').addEventListener('click', async () => {
     answerEl.textContent = data.answer || '(пустой ответ)';
     answerEl.classList.remove('empty');
 
-    // Показываем трейс только если инструмент был вызван
-    if (data.tool_call) {
-      $('tools-trace-call').textContent   = JSON.stringify(data.tool_call, null, 2);
-      $('tools-trace-result').textContent = data.tool_result || '(нет результата)';
-      $('tools-trace').hidden = false;
+    // Показываем трейс всех шагов
+    const steps = data.steps || (data.tool_call ? [{ tool_call: data.tool_call, tool_result: data.tool_result }] : []);
+    const traceEl = $('tools-trace');
+    if (steps.length > 0) {
+      traceEl.innerHTML = steps.map((s, i) => `
+        <div class="tool-trace-label call">Шаг ${i + 1} — вызов инструмента</div>
+        <pre class="tool-trace-pre call">${escapeHtml(JSON.stringify(s.tool_call, null, 2))}</pre>
+        <div class="tool-trace-label result" style="margin-top:8px">Результат выполнения</div>
+        <pre class="tool-trace-pre result">${escapeHtml(s.tool_result || '(нет результата)')}</pre>
+      `).join('<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px"></div>');
+      traceEl.hidden = false;
     }
 
     if (data.request) showRawRequest('tools', data.request.body);
@@ -884,8 +890,8 @@ async function sendWithMessages(tabId, reqBody) {
   }
 }
 
-// ===== ОБЩАЯ ФУНКЦИЯ: рисует кнопки файлов (агенты / инструменты) =====
-function renderFileButtons(tabId, files, getSelected, setSelected, labelPrefix) {
+// ===== ОБЩАЯ ФУНКЦИЯ: рисует кнопки файлов с множественным выбором =====
+function renderFileButtons(tabId, files, selectedSet, labelPrefix) {
   const container = $(tabId + '-buttons');
   const label     = $(tabId + '-selected-label');
 
@@ -898,22 +904,28 @@ function renderFileButtons(tabId, files, getSelected, setSelected, labelPrefix) 
     .map((f, idx) => `<button type="button" class="file-btn" data-file-idx="${idx}">${escapeHtml(f.title)}</button>`)
     .join('');
 
+  function updateLabel() {
+    if (selectedSet.size === 0) {
+      label.hidden = true;
+      return;
+    }
+    const titles = [...selectedSet].map(i => files[i].title).join(', ');
+    label.textContent = '→ ' + (labelPrefix || '') + titles;
+    label.hidden = false;
+  }
+
   container.addEventListener('click', e => {
     const btn = e.target.closest('[data-file-idx]');
     if (!btn) return;
     const idx = parseInt(btn.dataset.fileIdx);
-
-    if (getSelected() === idx) {
-      setSelected(null);
+    if (selectedSet.has(idx)) {
+      selectedSet.delete(idx);
       btn.classList.remove('active');
-      label.hidden = true;
     } else {
-      container.querySelectorAll('.file-btn').forEach(b => b.classList.remove('active'));
-      setSelected(idx);
+      selectedSet.add(idx);
       btn.classList.add('active');
-      label.textContent = '→ ' + (labelPrefix || 'Подключён: ') + files[idx].title;
-      label.hidden = false;
     }
+    updateLabel();
   });
 }
 

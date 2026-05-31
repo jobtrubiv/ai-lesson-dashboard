@@ -33,35 +33,53 @@ AGENTS_DIR = HERE / "agents"
 TOOLS_DIR  = HERE / "tools"
 OUTPUT_DIR = HERE / "output"
 
-# Системные промпты — объясняют модели формат вызова инструмента.
-# Ключ = stem имени .md файла в папке tools/.
-TOOL_SYSTEM_PROMPTS = {
-    "internet": (
-        "У тебя есть доступ к инструменту web_search — поиск информации в интернете.\n\n"
-        "Когда для ответа нужна актуальная информация или поиск, ответь ТОЛЬКО этим JSON "
-        "(никакого другого текста до или после):\n"
-        '{"tool_call": {"name": "web_search", "parameters": {"query": "поисковый запрос"}}}\n\n'
-        "Когда инструмент не нужен — отвечай обычным текстом.\n"
-        "После того как я верну результат поиска, дай финальный ответ пользователю."
-    ),
-    "read": (
-        "У тебя есть доступ к инструменту read_file — чтение файлов.\n\n"
-        "Когда нужно показать файлы или прочитать файл, ответь ТОЛЬКО этим JSON "
-        "(никакого другого текста до или после):\n"
-        '{"tool_call": {"name": "read_file", "parameters": {"path": "путь/к/файлу"}}}\n\n'
-        "Когда инструмент не нужен — отвечай обычным текстом.\n"
-        "После того как я верну содержимое, дай финальный ответ пользователю."
-    ),
-    "write": (
-        "У тебя есть доступ к инструменту write_file — запись файлов.\n\n"
-        "Ограничение безопасности: разрешены только файлы с расширением .md.\n\n"
-        "Когда нужно создать или записать файл, ответь ТОЛЬКО этим JSON "
-        "(никакого другого текста до или после):\n"
-        '{"tool_call": {"name": "write_file", "parameters": {"path": "имя.md", "content": "содержимое"}}}\n\n'
-        "Когда инструмент не нужен — отвечай обычным текстом.\n"
-        "После того как я подтвержу запись, дай финальный ответ пользователю."
-    ),
+# Описания и примеры вызова для каждого инструмента (используются в комбинированных промптах).
+TOOL_META = {
+    "internet": {
+        "name": "web_search",
+        "desc": "поиск актуальной информации в интернете",
+        "example": '{"tool_call": {"name": "web_search", "parameters": {"query": "поисковый запрос"}}}',
+    },
+    "read": {
+        "name": "read_file",
+        "desc": "чтение файлов (возвращает список файлов проекта)",
+        "example": '{"tool_call": {"name": "read_file", "parameters": {"path": "путь/к/файлу"}}}',
+    },
+    "write": {
+        "name": "write_file",
+        "desc": "запись файлов на диск (только .md)",
+        "example": '{"tool_call": {"name": "write_file", "parameters": {"path": "имя.md", "content": "содержимое"}}}',
+    },
 }
+
+
+def build_tool_system_prompt(tool_keys: list) -> str:
+    """Генерирует системный промпт для одного или нескольких инструментов."""
+    available = [TOOL_META[k] for k in tool_keys if k in TOOL_META]
+    if not available:
+        return ""
+
+    if len(available) == 1:
+        t = available[0]
+        return (
+            f"У тебя есть доступ к инструменту {t['name']} — {t['desc']}.\n\n"
+            "Когда нужен инструмент, ответь ТОЛЬКО этим JSON (никакого другого текста):\n"
+            f"{t['example']}\n\n"
+            "Когда инструмент не нужен — отвечай обычным текстом.\n"
+            "После получения результата дай финальный ответ пользователю."
+        )
+
+    # Несколько инструментов
+    lines = ["У тебя есть доступ к следующим инструментам:\n"]
+    for t in available:
+        lines.append(f"• {t['name']} — {t['desc']}")
+        lines.append(f"  Вызов: {t['example']}")
+    lines += [
+        "\nКогда нужен инструмент, ответь ТОЛЬКО JSON-объектом вызова (без другого текста).",
+        "За один ответ можно вызвать только один инструмент.",
+        "После получения результата дай финальный ответ пользователю.",
+    ]
+    return "\n".join(lines)
 
 
 def log(msg: str) -> None:
@@ -283,10 +301,13 @@ def tool_chat(payload: dict) -> dict:
     model       = (payload.get("model") or "").strip() or "default"
     api_key     = (payload.get("api_key") or "").strip()
     temperature = payload.get("temperature", 0.7)
-    tool_key    = (payload.get("tool") or "").strip()
     prompt      = payload.get("prompt", "")
 
-    system_prompt = TOOL_SYSTEM_PROMPTS.get(tool_key, "")
+    # Принимаем и "tool" (одиночный, старый формат) и "tools" (массив)
+    raw_tools = payload.get("tools") or ([payload["tool"]] if payload.get("tool") else [])
+    tool_keys = [t.strip() for t in raw_tools if t]
+
+    system_prompt = build_tool_system_prompt(tool_keys)
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
@@ -309,53 +330,56 @@ def tool_chat(payload: dict) -> dict:
         answer  = (choices[0].get("message") or {}).get("content", "") if choices else ""
         return answer, result, elapsed, body
 
-    # Шаг 1: первый запрос
-    started = time.perf_counter()
-    first_answer, first_result, _e1, first_body = llm_call(messages)
+    MAX_STEPS = 6  # защита от бесконечного цикла
 
-    tool_call_data = extract_tool_call(first_answer)
+    started    = time.perf_counter()
+    first_body = None
+    last_result = {}
+    steps = []  # [{tool_call, tool_result}, ...]
+    final_answer = ""
 
-    if tool_call_data is None:
-        # Модель не вызвала инструмент — обычный ответ
-        elapsed = time.perf_counter() - started
-        usage   = first_result.get("usage") or {}
-        return {
-            "ok": True,
-            "answer": first_answer,
-            "elapsed_seconds": round(elapsed, 3),
-            "model": first_result.get("model", model),
-            "usage": {
-                "prompt_tokens":      usage.get("prompt_tokens"),
-                "completion_tokens":  usage.get("completion_tokens"),
-                "total_tokens":       usage.get("total_tokens"),
-            },
-            "request": {"method": "POST", "url": url, "body": first_body},
-        }
+    for step_num in range(MAX_STEPS):
+        answer, result, _elapsed, body = llm_call(messages)
+        last_result = result
+        if first_body is None:
+            first_body = body
 
-    # Шаг 2: выполняем инструмент
-    tc_name   = tool_call_data.get("name", "")
-    tc_params = tool_call_data.get("parameters", {})
-    log(f"  🔧 Инструмент: {tc_name}  params={tc_params}")
-    try:
-        tool_result = execute_tool(tc_name, tc_params)
-    except Exception as exc:
-        tool_result = f"Ошибка при выполнении инструмента: {exc}"
-    log(f"  🔧 Результат ({len(tool_result)} симв.): {tool_result[:120]}")
+        tool_call_data = extract_tool_call(answer)
 
-    # Шаг 3: второй запрос с результатом инструмента
-    messages.append({"role": "assistant", "content": first_answer})
-    messages.append({"role": "user",      "content": f"Результат инструмента {tc_name}:\n{tool_result}"})
-    final_answer, final_result, _e2, _b2 = llm_call(messages)
+        if tool_call_data is None:
+            # Модель дала финальный ответ — выходим из цикла
+            final_answer = answer
+            break
+
+        # Модель вызвала инструмент
+        tc_name   = tool_call_data.get("name", "")
+        tc_params = tool_call_data.get("parameters", {})
+        log(f"  🔧 Шаг {step_num + 1}: {tc_name}  params={tc_params}")
+        try:
+            tool_result = execute_tool(tc_name, tc_params)
+        except Exception as exc:
+            tool_result = f"Ошибка при выполнении инструмента: {exc}"
+        log(f"  🔧 Результат ({len(tool_result)} симв.): {tool_result[:120]}")
+
+        steps.append({"tool_call": tool_call_data, "tool_result": tool_result})
+
+        # Добавляем вызов и результат в историю и идём на следующую итерацию
+        messages.append({"role": "assistant", "content": answer})
+        messages.append({"role": "user", "content": f"Результат инструмента {tc_name}:\n{tool_result}"})
+    else:
+        final_answer = f"(достигнут лимит в {MAX_STEPS} шагов)"
 
     elapsed = time.perf_counter() - started
-    usage   = final_result.get("usage") or {}
+    usage   = last_result.get("usage") or {}
     return {
         "ok": True,
-        "answer":      final_answer,
-        "tool_call":   tool_call_data,
-        "tool_result": tool_result,
+        "answer": final_answer,
+        "steps": steps,
+        # backward compat для клиента — первый шаг как раньше
+        "tool_call":   steps[0]["tool_call"]   if steps else None,
+        "tool_result": steps[0]["tool_result"] if steps else None,
         "elapsed_seconds": round(elapsed, 3),
-        "model": final_result.get("model", model),
+        "model": last_result.get("model", model),
         "usage": {
             "prompt_tokens":      usage.get("prompt_tokens"),
             "completion_tokens":  usage.get("completion_tokens"),
