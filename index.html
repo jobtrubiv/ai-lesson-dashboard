@@ -202,6 +202,32 @@
     color: var(--accent);
   }
 
+  /* Трейс выполнения инструмента */
+  .tool-trace { margin-top: 14px; }
+  .tool-trace-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    margin-bottom: 6px;
+  }
+  .tool-trace-label.call  { color: #ffd080; }
+  .tool-trace-label.result { color: var(--ok); }
+  .tool-trace-pre {
+    margin: 0;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .tool-trace-pre.call   { color: #ffd080; border-color: #6a5010; }
+  .tool-trace-pre.result { color: var(--ok); border-color: #1a5c3a; }
+
   /* Тогл-аккордеон */
   .toggle-header {
     display: flex;
@@ -483,6 +509,14 @@
       <button class="btn" id="tools-btn">Отправить запрос</button>
       <div class="status-line" id="tools-status"></div>
       <div class="answer empty" id="tools-answer">Здесь появится ответ нейросети.</div>
+
+      <!-- Трейс вызова инструмента (скрыт если инструмент не вызывался) -->
+      <div class="tool-trace" id="tools-trace" hidden>
+        <div class="tool-trace-label call">Вызов инструмента (ответ модели на шаге 1)</div>
+        <pre class="tool-trace-pre call" id="tools-trace-call"></pre>
+        <div class="tool-trace-label result" style="margin-top:10px">Результат выполнения (отправлен модели на шаге 2)</div>
+        <pre class="tool-trace-pre result" id="tools-trace-result"></pre>
+      </div>
 
       <div class="stats">
         <div class="stat"><div class="k">Запрос</div><div class="v" id="tools-stat-sent">—</div></div>
@@ -778,11 +812,46 @@ $('tools-btn').addEventListener('click', async () => {
   if (!model)   { setStatus('tools-status', 'Укажите название модели наверху.', 'err'); return; }
   if (!prompt.trim()) { setStatus('tools-status', 'Введите промпт.', 'err'); return; }
 
-  const messages = selectedToolIdx !== null
-    ? [{ role: 'system', content: toolFiles[selectedToolIdx].content }, { role: 'user', content: prompt }]
-    : [{ role: 'user', content: prompt }];
+  const btn = $('tools-btn');
+  btn.disabled = true;
+  $('tools-stat-sent').textContent = new Date().toLocaleTimeString();
+  $('tools-stat-time').textContent = '…';
+  $('tools-trace').hidden = true;
+  setStatus('tools-status', 'Запрос отправлен, нейросеть думает…', '');
 
-  await sendWithMessages('tools', { address, model, messages, temperature: temp });
+  const toolSelected = selectedToolIdx !== null;
+  const endpoint = toolSelected ? '/api/tool-chat' : '/api/chat';
+  const reqBody  = toolSelected
+    ? { address, model, tool: toolFiles[selectedToolIdx].name, prompt, temperature: temp }
+    : { address, model, prompt, temperature: temp };
+
+  try {
+    const data = await postJSON(endpoint, reqBody);
+
+    if (!data.ok) {
+      setStatus('tools-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
+      return;
+    }
+
+    const answerEl = $('tools-answer');
+    answerEl.textContent = data.answer || '(пустой ответ)';
+    answerEl.classList.remove('empty');
+
+    // Показываем трейс только если инструмент был вызван
+    if (data.tool_call) {
+      $('tools-trace-call').textContent   = JSON.stringify(data.tool_call, null, 2);
+      $('tools-trace-result').textContent = data.tool_result || '(нет результата)';
+      $('tools-trace').hidden = false;
+    }
+
+    if (data.request) showRawRequest('tools', data.request.body);
+    updateStats('tools', data);
+    setStatus('tools-status', '✓ Ответ получен · модель: ' + (data.model || model), 'ok');
+  } catch (err) {
+    setStatus('tools-status', '✗ ' + fetchHint(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 // ===== ОБЩАЯ ФУНКЦИЯ: отправить с массивом messages =====

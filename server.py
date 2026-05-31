@@ -16,18 +16,52 @@
 """
 
 import json
+import os
+import re
 import sys
 import time
 import traceback
+import urllib.parse
 import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE       = Path(__file__).resolve().parent
 INDEX_FILE = HERE / "index.html"
 AGENTS_DIR = HERE / "agents"
 TOOLS_DIR  = HERE / "tools"
+OUTPUT_DIR = HERE / "output"
+
+# Системные промпты — объясняют модели формат вызова инструмента.
+# Ключ = stem имени .md файла в папке tools/.
+TOOL_SYSTEM_PROMPTS = {
+    "internet": (
+        "У тебя есть доступ к инструменту web_search — поиск информации в интернете.\n\n"
+        "Когда для ответа нужна актуальная информация или поиск, ответь ТОЛЬКО этим JSON "
+        "(никакого другого текста до или после):\n"
+        '{"tool_call": {"name": "web_search", "parameters": {"query": "поисковый запрос"}}}\n\n'
+        "Когда инструмент не нужен — отвечай обычным текстом.\n"
+        "После того как я верну результат поиска, дай финальный ответ пользователю."
+    ),
+    "read": (
+        "У тебя есть доступ к инструменту read_file — чтение файлов.\n\n"
+        "Когда нужно показать файлы или прочитать файл, ответь ТОЛЬКО этим JSON "
+        "(никакого другого текста до или после):\n"
+        '{"tool_call": {"name": "read_file", "parameters": {"path": "путь/к/файлу"}}}\n\n'
+        "Когда инструмент не нужен — отвечай обычным текстом.\n"
+        "После того как я верну содержимое, дай финальный ответ пользователю."
+    ),
+    "write": (
+        "У тебя есть доступ к инструменту write_file — запись файлов.\n\n"
+        "Ограничение безопасности: разрешены только файлы с расширением .md.\n\n"
+        "Когда нужно создать или записать файл, ответь ТОЛЬКО этим JSON "
+        "(никакого другого текста до или после):\n"
+        '{"tool_call": {"name": "write_file", "parameters": {"path": "имя.md", "content": "содержимое"}}}\n\n'
+        "Когда инструмент не нужен — отвечай обычным текстом.\n"
+        "После того как я подтвержу запись, дай финальный ответ пользователю."
+    ),
+}
 
 
 def log(msg: str) -> None:
@@ -168,6 +202,169 @@ def list_models(payload: dict) -> dict:
     }
 
 
+def extract_tool_call(text: str):
+    """Ищет JSON с tool_call в тексте модели. Возвращает dict {name, parameters} или None."""
+    # Убираем теги <think>...</think> (Qwen3 и другие reasoning-модели)
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+    candidates = [cleaned]
+    # Пробуем вырезать первый { ... } блок
+    try:
+        start = cleaned.index("{")
+        end = cleaned.rindex("}") + 1
+        candidates.append(cleaned[start:end])
+    except ValueError:
+        pass
+
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+            if "tool_call" in data:
+                return data["tool_call"]
+        except Exception:
+            continue
+    return None
+
+
+def execute_tool(name: str, params: dict) -> str:
+    """Выполняет инструмент в песочнице."""
+    if name == "read_file":
+        # Sandbox: игнорируем path, возвращаем листинг папки проекта
+        entries = sorted(os.listdir(str(HERE)))
+        lines = []
+        for entry in entries:
+            p = HERE / entry
+            size = p.stat().st_size if p.is_file() else "-"
+            kind = "dir " if p.is_dir() else "file"
+            lines.append(f"{kind}  {entry}  {size}")
+        return "Содержимое папки проекта (ls):\n" + "\n".join(lines)
+
+    elif name == "web_search":
+        import html as _html
+        query = str(params.get("query", "")).strip()
+        if not query:
+            return "Пустой поисковый запрос."
+        # DuckDuckGo Lite — реальные результаты поиска, не только факты Wikipedia
+        search_url = "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(query)
+        req = urllib.request.Request(search_url, headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120",
+            "Accept-Language": "ru,en;q=0.9",
+        })
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_html = resp.read().decode("utf-8", errors="replace")
+        # Убираем HTML-теги и декодируем сущности
+        text = re.sub(r"<[^>]+>", " ", raw_html)
+        text = _html.unescape(text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return text[:3000] if text else f"Ничего не найдено по запросу: «{query}»"
+
+    elif name == "write_file":
+        raw_path = str(params.get("path", "output.md"))
+        content  = str(params.get("content", ""))
+        # Sandbox: только .md, только в OUTPUT_DIR
+        safe_name = re.sub(r"[^\w\-.]", "_", Path(raw_path).stem) + ".md"
+        OUTPUT_DIR.mkdir(exist_ok=True)
+        out_path = OUTPUT_DIR / safe_name
+        out_path.write_text(content, encoding="utf-8")
+        return f"✓ Файл записан: output/{safe_name} ({len(content)} симв.)"
+
+    else:
+        return f"Неизвестный инструмент: {name}"
+
+
+def tool_chat(payload: dict) -> dict:
+    """
+    Чат с поддержкой инструментов.
+    Шаг 1: отправляем запрос с системным промптом инструмента.
+    Шаг 2: если модель вернула tool_call — выполняем, отправляем результат.
+    Шаг 3: возвращаем финальный ответ + все промежуточные данные.
+    """
+    base_url    = normalize_base_url(payload.get("address", ""))
+    model       = (payload.get("model") or "").strip() or "default"
+    api_key     = (payload.get("api_key") or "").strip()
+    temperature = payload.get("temperature", 0.7)
+    tool_key    = (payload.get("tool") or "").strip()
+    prompt      = payload.get("prompt", "")
+
+    system_prompt = TOOL_SYSTEM_PROMPTS.get(tool_key, "")
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    url = base_url + "/v1/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+
+    def llm_call(msgs):
+        body = {"model": model, "messages": msgs, "temperature": temperature, "stream": False}
+        data = json.dumps(body).encode("utf-8")
+        req  = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        t0   = time.perf_counter()
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+        elapsed = time.perf_counter() - t0
+        choices = result.get("choices") or []
+        answer  = (choices[0].get("message") or {}).get("content", "") if choices else ""
+        return answer, result, elapsed, body
+
+    # Шаг 1: первый запрос
+    started = time.perf_counter()
+    first_answer, first_result, _e1, first_body = llm_call(messages)
+
+    tool_call_data = extract_tool_call(first_answer)
+
+    if tool_call_data is None:
+        # Модель не вызвала инструмент — обычный ответ
+        elapsed = time.perf_counter() - started
+        usage   = first_result.get("usage") or {}
+        return {
+            "ok": True,
+            "answer": first_answer,
+            "elapsed_seconds": round(elapsed, 3),
+            "model": first_result.get("model", model),
+            "usage": {
+                "prompt_tokens":      usage.get("prompt_tokens"),
+                "completion_tokens":  usage.get("completion_tokens"),
+                "total_tokens":       usage.get("total_tokens"),
+            },
+            "request": {"method": "POST", "url": url, "body": first_body},
+        }
+
+    # Шаг 2: выполняем инструмент
+    tc_name   = tool_call_data.get("name", "")
+    tc_params = tool_call_data.get("parameters", {})
+    log(f"  🔧 Инструмент: {tc_name}  params={tc_params}")
+    try:
+        tool_result = execute_tool(tc_name, tc_params)
+    except Exception as exc:
+        tool_result = f"Ошибка при выполнении инструмента: {exc}"
+    log(f"  🔧 Результат ({len(tool_result)} симв.): {tool_result[:120]}")
+
+    # Шаг 3: второй запрос с результатом инструмента
+    messages.append({"role": "assistant", "content": first_answer})
+    messages.append({"role": "user",      "content": f"Результат инструмента {tc_name}:\n{tool_result}"})
+    final_answer, final_result, _e2, _b2 = llm_call(messages)
+
+    elapsed = time.perf_counter() - started
+    usage   = final_result.get("usage") or {}
+    return {
+        "ok": True,
+        "answer":      final_answer,
+        "tool_call":   tool_call_data,
+        "tool_result": tool_result,
+        "elapsed_seconds": round(elapsed, 3),
+        "model": final_result.get("model", model),
+        "usage": {
+            "prompt_tokens":      usage.get("prompt_tokens"),
+            "completion_tokens":  usage.get("completion_tokens"),
+            "total_tokens":       usage.get("total_tokens"),
+        },
+        "request": {"method": "POST", "url": url, "body": first_body},
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send_json(self, obj, status=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -199,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, "Не найдено")
 
     def do_POST(self):
-        if self.path not in ("/api/chat", "/api/models"):
+        if self.path not in ("/api/chat", "/api/models", "/api/tool-chat"):
             self.send_error(404, "Не найдено")
             return
 
@@ -216,6 +413,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/models":
                 result = list_models(payload)
+            elif self.path == "/api/tool-chat":
+                result = tool_chat(payload)
             else:
                 result = call_neural_network(payload)
             log(f"  ✓ {result.get('url')}  за {result.get('elapsed_seconds')} с")
