@@ -26,6 +26,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 INDEX_FILE = HERE / "index.html"
+AGENTS_DIR = HERE / "agents"
+TOOLS_DIR  = HERE / "tools"
 
 
 def log(msg: str) -> None:
@@ -43,18 +45,39 @@ def normalize_base_url(address: str) -> str:
     return address.rstrip("/")
 
 
+def load_folder(folder: "Path") -> list:
+    """Читает все .md файлы из папки и возвращает список {name, title, content}."""
+    files = []
+    if folder.is_dir():
+        for path in sorted(folder.glob("*.md")):
+            try:
+                content = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            title = next(
+                (line[2:].strip() for line in content.splitlines() if line.startswith("# ")),
+                path.stem,
+            )
+            files.append({"name": path.stem, "title": title, "content": content})
+    return files
+
+
 def call_neural_network(payload: dict) -> dict:
     """Проксирует чат-запрос в OpenAI-совместимый эндпоинт и собирает статистику."""
     base_url = normalize_base_url(payload.get("address", ""))
     model = (payload.get("model") or "").strip() or "default"
-    prompt = payload.get("prompt", "")
     api_key = (payload.get("api_key") or "").strip()
     temperature = payload.get("temperature", 0.7)
+
+    messages = payload.get("messages")
+    if not messages:
+        prompt = payload.get("prompt", "")
+        messages = [{"role": "user", "content": prompt}]
 
     url = base_url + "/v1/chat/completions"
     body = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": messages,
         "temperature": temperature,
         "stream": False,
     }
@@ -155,6 +178,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/api/agents":
+            self._send_json({"ok": True, "files": load_folder(AGENTS_DIR)})
+            return
+        if self.path == "/api/tools":
+            self._send_json({"ok": True, "files": load_folder(TOOLS_DIR)})
+            return
         if self.path in ("/", "/index.html"):
             try:
                 html = INDEX_FILE.read_bytes()

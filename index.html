@@ -40,7 +40,6 @@
     grid-template-columns: 1fr 1fr;
     gap: 12px;
   }
-  .connection .full { grid-column: 1 / -1; }
   .connection-title {
     grid-column: 1 / -1;
     font-size: 12px;
@@ -50,7 +49,7 @@
     margin-bottom: -2px;
   }
   label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 5px; }
-  input[type="text"], input[type="password"], textarea {
+  input[type="text"], textarea {
     width: 100%;
     background: var(--panel-2);
     border: 1px solid var(--border);
@@ -76,7 +75,6 @@
     font-size: 14px;
   }
   .tab-btn.active { background: var(--panel-2); color: var(--text); border-color: var(--accent); }
-
   .tab-body {
     background: var(--panel-2);
     border: 1px solid var(--border);
@@ -101,6 +99,12 @@
   }
   .btn:hover { background: var(--accent); }
   .btn:disabled { opacity: .55; cursor: default; }
+  .btn-secondary {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .btn-secondary:hover { background: var(--panel); border-color: var(--accent); color: var(--text); }
 
   .answer {
     margin-top: 16px;
@@ -134,7 +138,7 @@
   .status-line.ok { color: var(--ok); }
   .status-line.err { color: var(--err); }
 
-  /* Список моделей (первая вкладка) */
+  /* Список моделей */
   .models-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
   .model-chip {
     background: var(--panel);
@@ -148,26 +152,84 @@
   }
   .model-chip:hover { border-color: var(--accent); color: var(--accent); }
 
-  /* Тогл показа сырого запроса */
-  .toggle {
+  /* Чат-история */
+  .chat-history {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 16px;
-    font-size: 13px;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .toggle input { width: 16px; height: 16px; cursor: pointer; }
-
-  /* Сырой запрос к нейросети */
-  .request-block { margin-top: 14px; }
-  .request-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 6px; }
-  .request-json {
-    margin: 0;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 420px;
+    overflow-y: auto;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 8px;
+    padding: 14px;
+  }
+  .chat-msg { display: flex; flex-direction: column; gap: 4px; }
+  .chat-role { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .chat-msg.user .chat-role { color: var(--accent); }
+  .chat-text {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 14px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .chat-msg.user .chat-text { background: #1e253a; }
+  .chat-msg.assistant .chat-text { border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; }
+  .chat-empty { color: var(--muted); font-size: 14px; font-style: italic; }
+
+  /* Кнопки выбора файлов (агенты / инструменты) */
+  .file-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .file-btn {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .file-btn:hover { border-color: var(--accent); }
+  .file-btn.active { border-color: var(--accent); background: #1e253a; color: var(--accent); }
+
+  /* Подпись о выбранном файле */
+  .file-selected-label {
+    margin-bottom: 14px;
+    font-size: 13px;
+    color: var(--accent);
+  }
+
+  /* Тогл-аккордеон */
+  .toggle-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 11px 14px;
+    margin-top: 16px;
+    cursor: pointer;
+    font-size: 14px;
+    color: var(--muted);
+    user-select: none;
+    transition: border-color .15s, color .15s;
+  }
+  .toggle-header:hover { border-color: var(--accent); color: var(--text); }
+  .toggle-header.open { border-radius: 8px 8px 0 0; border-color: var(--accent); color: var(--text); }
+  .toggle-chevron { font-size: 13px; transition: transform .2s; }
+  .toggle-header.open .toggle-chevron { transform: rotate(180deg); }
+
+  /* Сырой запрос */
+  .request-json {
+    margin: 0;
+    background: var(--panel);
+    border: 1px solid var(--accent);
+    border-top: none;
+    border-radius: 0 0 8px 8px;
     padding: 12px 14px;
     font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
     font-size: 13px;
@@ -176,6 +238,8 @@
     word-break: break-word;
     overflow-x: auto;
   }
+
+  /* Шпаргалка */
   .cheatsheet {
     position: fixed;
     top: 24px;
@@ -196,12 +260,7 @@
     color: var(--muted);
     margin-bottom: 2px;
   }
-  .cheat-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
+  .cheat-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .cheat-name { font-size: 14px; }
   .cheat-port {
     font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -217,7 +276,7 @@
   .cheat-port:hover { border-color: var(--accent); }
 
   @media (max-width: 680px) {
-    .cheatsheet { position: static; width: 100%; margin-bottom: 12px; right: auto; top: auto; }
+    .cheatsheet { position: static; width: 100%; margin-bottom: 12px; }
     .connection, .stats { grid-template-columns: 1fr 1fr; }
   }
 </style>
@@ -227,7 +286,6 @@
   <h1>Стенд · Как работают нейросети</h1>
   <p class="subtitle">Пять независимых форм для экспериментов с промптами.</p>
 
-  <!-- Общая для всего проекта панель подключения -->
   <div class="connection">
     <div class="connection-title">Подключение к нейросети (общее для всех вкладок)</div>
     <div>
@@ -240,7 +298,6 @@
     </div>
   </div>
 
-  <!-- Шпаргалка по портам (абсолют top-right) -->
   <div class="cheatsheet">
     <div class="cheatsheet-title">Шпаргалка</div>
     <div class="cheat-row">
@@ -253,258 +310,556 @@
     </div>
   </div>
 
-  <!-- Кнопки вкладок -->
-  <div class="tabs" id="tabs"></div>
-  <!-- Содержимое вкладок -->
-  <div class="tab-body" id="tab-body"></div>
-</div>
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="models">Модели</button>
+    <button class="tab-btn" data-tab="standalone">Стендэлон</button>
+    <button class="tab-btn" data-tab="history">История</button>
+    <button class="tab-btn" data-tab="agents">Агенты</button>
+    <button class="tab-btn" data-tab="tools">Инструменты</button>
+  </div>
+
+  <div class="tab-body">
+
+    <!-- ===== ВКЛАДКА 1: МОДЕЛИ ===== -->
+    <div class="tab-panel active" id="panel-models">
+      <p style="margin-top:0;color:var(--muted);font-size:14px">
+        Запросить у нейросети список доступных моделей. Кликните по модели —
+        она подставится в общее поле «Название модели» наверху.
+      </p>
+
+      <button class="btn" id="models-btn">Получить список моделей</button>
+      <div class="status-line" id="models-status"></div>
+      <div class="models-list" id="models-list"></div>
+
+      <div class="stats" style="grid-template-columns:repeat(2,1fr);margin-top:14px">
+        <div class="stat"><div class="k">Время ответа</div><div class="v" id="models-stat-time">—</div></div>
+        <div class="stat"><div class="k">Найдено моделей</div><div class="v" id="models-stat-count">—</div></div>
+      </div>
+
+      <div class="toggle-header" id="models-request-toggle" data-target="models-request-wrap">
+        Показать сырой запрос (что реально уходит в нейросеть)
+        <span class="toggle-chevron">∨</span>
+      </div>
+      <pre class="request-json" id="models-request-wrap" hidden>Нажмите «Получить список моделей» — здесь появится запрос.</pre>
+    </div>
+
+    <!-- ===== ВКЛАДКА 2: СТЕНДЭЛОН ===== -->
+    <div class="tab-panel" id="panel-standalone">
+      <div class="row">
+        <div class="col">
+          <label for="standalone-prompt">Промпт</label>
+          <textarea id="standalone-prompt" placeholder="Введите запрос к нейросети…"></textarea>
+        </div>
+        <div class="col" style="max-width:160px">
+          <label for="standalone-temp">Температура</label>
+          <input type="text" id="standalone-temp" value="0.7">
+        </div>
+      </div>
+
+      <button class="btn" id="standalone-btn">Отправить запрос</button>
+      <div class="status-line" id="standalone-status"></div>
+      <div class="answer empty" id="standalone-answer">Здесь появится ответ нейросети.</div>
+
+      <div class="stats">
+        <div class="stat"><div class="k">Запрос</div><div class="v" id="standalone-stat-sent">—</div></div>
+        <div class="stat"><div class="k">Время «размышления»</div><div class="v" id="standalone-stat-time">—</div></div>
+        <div class="stat"><div class="k">Контекст (промпт)</div><div class="v" id="standalone-stat-prompt">—</div></div>
+        <div class="stat"><div class="k">Всего токенов</div><div class="v" id="standalone-stat-total">—</div></div>
+      </div>
+
+      <div class="toggle-header" id="standalone-request-toggle" data-target="standalone-request-wrap">
+        Показать сырой запрос (что реально уходит в нейросеть)
+        <span class="toggle-chevron">∨</span>
+      </div>
+      <pre class="request-json" id="standalone-request-wrap" hidden>Отправьте запрос — здесь появится его тело.</pre>
+    </div>
+
+    <!-- ===== ВКЛАДКА 3: ИСТОРИЯ ===== -->
+    <div class="tab-panel" id="panel-history">
+      <p style="margin-top:0;color:var(--muted);font-size:14px">
+        История накапливается — каждый новый запрос включает всю переписку.
+        Смотрите «сырой запрос»: массив <code style="font-size:12px">messages</code> растёт с каждым сообщением.
+      </p>
+
+      <div class="chat-history" id="history-chat">
+        <span class="chat-empty">Диалог пока пуст.</span>
+      </div>
+
+      <div class="row" style="margin-top:14px">
+        <div class="col">
+          <label for="history-prompt">Сообщение</label>
+          <textarea id="history-prompt" placeholder="Введите сообщение…" style="min-height:80px"></textarea>
+        </div>
+        <div class="col" style="max-width:160px">
+          <label for="history-temp">Температура</label>
+          <input type="text" id="history-temp" value="0.7">
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="btn" style="margin-top:0" id="history-btn">Отправить</button>
+        <button class="btn btn-secondary" style="margin-top:0" id="history-clear">Очистить историю</button>
+      </div>
+      <div class="status-line" id="history-status"></div>
+
+      <div class="stats">
+        <div class="stat"><div class="k">Запрос</div><div class="v" id="history-stat-sent">—</div></div>
+        <div class="stat"><div class="k">Время «размышления»</div><div class="v" id="history-stat-time">—</div></div>
+        <div class="stat"><div class="k">Контекст (промпт)</div><div class="v" id="history-stat-prompt">—</div></div>
+        <div class="stat"><div class="k">Всего токенов</div><div class="v" id="history-stat-total">—</div></div>
+      </div>
+
+      <div class="toggle-header" id="history-request-toggle" data-target="history-request-wrap">
+        Показать сырой запрос (что реально уходит в нейросеть)
+        <span class="toggle-chevron">∨</span>
+      </div>
+      <pre class="request-json" id="history-request-wrap" hidden>Отправьте сообщение — здесь появится тело запроса.</pre>
+    </div>
+
+    <!-- ===== ВКЛАДКА 4: АГЕНТЫ ===== -->
+    <div class="tab-panel" id="panel-agents">
+      <p style="margin-top:0;color:var(--muted);font-size:14px">
+        Выберите агента — его описание уйдёт как системный промпт (role: system).
+        В сыром запросе видно, как формируется массив <code style="font-size:12px">messages</code>.
+      </p>
+
+      <div class="file-buttons" id="agents-buttons">
+        <span style="color:var(--muted);font-size:13px">Загрузка…</span>
+      </div>
+      <div class="file-selected-label" id="agents-selected-label" hidden></div>
+
+      <div class="row">
+        <div class="col">
+          <label for="agents-prompt">Промпт</label>
+          <textarea id="agents-prompt" placeholder="Введите запрос к нейросети…"></textarea>
+        </div>
+        <div class="col" style="max-width:160px">
+          <label for="agents-temp">Температура</label>
+          <input type="text" id="agents-temp" value="0.7">
+        </div>
+      </div>
+
+      <button class="btn" id="agents-btn">Отправить запрос</button>
+      <div class="status-line" id="agents-status"></div>
+      <div class="answer empty" id="agents-answer">Здесь появится ответ нейросети.</div>
+
+      <div class="stats">
+        <div class="stat"><div class="k">Запрос</div><div class="v" id="agents-stat-sent">—</div></div>
+        <div class="stat"><div class="k">Время «размышления»</div><div class="v" id="agents-stat-time">—</div></div>
+        <div class="stat"><div class="k">Контекст (промпт)</div><div class="v" id="agents-stat-prompt">—</div></div>
+        <div class="stat"><div class="k">Всего токенов</div><div class="v" id="agents-stat-total">—</div></div>
+      </div>
+
+      <div class="toggle-header" id="agents-request-toggle" data-target="agents-request-wrap">
+        Показать сырой запрос (что реально уходит в нейросеть)
+        <span class="toggle-chevron">∨</span>
+      </div>
+      <pre class="request-json" id="agents-request-wrap" hidden>Выберите агента и отправьте запрос.</pre>
+    </div>
+
+    <!-- ===== ВКЛАДКА 5: ИНСТРУМЕНТЫ ===== -->
+    <div class="tab-panel" id="panel-tools">
+      <p style="margin-top:0;color:var(--muted);font-size:14px">
+        Выберите инструмент — его схема уйдёт как системный промпт (role: system).
+        Нейросеть увидит описание инструмента и сможет его «использовать» в ответе.
+      </p>
+
+      <div class="file-buttons" id="tools-buttons">
+        <span style="color:var(--muted);font-size:13px">Загрузка…</span>
+      </div>
+      <div class="file-selected-label" id="tools-selected-label" hidden></div>
+
+      <div class="row">
+        <div class="col">
+          <label for="tools-prompt">Промпт</label>
+          <textarea id="tools-prompt" placeholder="Введите запрос к нейросети…"></textarea>
+        </div>
+        <div class="col" style="max-width:160px">
+          <label for="tools-temp">Температура</label>
+          <input type="text" id="tools-temp" value="0.7">
+        </div>
+      </div>
+
+      <button class="btn" id="tools-btn">Отправить запрос</button>
+      <div class="status-line" id="tools-status"></div>
+      <div class="answer empty" id="tools-answer">Здесь появится ответ нейросети.</div>
+
+      <div class="stats">
+        <div class="stat"><div class="k">Запрос</div><div class="v" id="tools-stat-sent">—</div></div>
+        <div class="stat"><div class="k">Время «размышления»</div><div class="v" id="tools-stat-time">—</div></div>
+        <div class="stat"><div class="k">Контекст (промпт)</div><div class="v" id="tools-stat-prompt">—</div></div>
+        <div class="stat"><div class="k">Всего токенов</div><div class="v" id="tools-stat-total">—</div></div>
+      </div>
+
+      <div class="toggle-header" id="tools-request-toggle" data-target="tools-request-wrap">
+        Показать сырой запрос (что реально уходит в нейросеть)
+        <span class="toggle-chevron">∨</span>
+      </div>
+      <pre class="request-json" id="tools-request-wrap" hidden>Выберите инструмент и отправьте запрос.</pre>
+    </div>
+
+  </div><!-- /tab-body -->
+</div><!-- /wrap -->
 
 <script>
-const TAB_COUNT = 5;
-
-// Первая вкладка — справочная форма со списком доступных моделей.
-function modelsPanelTemplate() {
-  return `
-  <div class="tab-panel" data-panel="1">
-    <p style="margin-top:0;color:var(--muted);font-size:14px">
-      Запросить у нейросети список доступных моделей. Кликните по модели в ответе —
-      она подставится в общее поле «Название модели» наверху.
-    </p>
-
-    <button class="btn" data-load-models="1">Получить список моделей</button>
-
-    <div class="request-block" data-request-wrap="1" hidden>
-      <div class="request-label">Запрос к нейросети:</div>
-      <pre class="request-json" data-request="1"></pre>
-    </div>
-
-    <div class="status-line" data-status="1"></div>
-
-    <div class="models-list" data-models-list="1"></div>
-
-    <div class="stats" style="grid-template-columns:repeat(2,1fr)">
-      <div class="stat"><div class="k">Время ответа</div><div class="v" data-models-time="1">—</div></div>
-      <div class="stat"><div class="k">Найдено моделей</div><div class="v" data-models-count="1">—</div></div>
-    </div>
-  </div>`;
-}
-
-// HTML одной формы вкладки. id-шники уникализируются индексом вкладки.
-function panelTemplate(i) {
-  return `
-  <div class="tab-panel" data-panel="${i}">
-    <div class="row">
-      <div class="col">
-        <label for="prompt-${i}">Промпт</label>
-        <textarea id="prompt-${i}" placeholder="Введите запрос к нейросети…"></textarea>
-      </div>
-      <div class="col" style="max-width:160px">
-        <label for="temp-${i}">Температура</label>
-        <input type="text" id="temp-${i}" value="0.7">
-      </div>
-    </div>
-
-    <button class="btn" data-send="${i}">Отправить запрос</button>
-
-    <div class="status-line" data-status="${i}"></div>
-
-    <div class="answer empty" data-answer="${i}">Здесь появится ответ нейросети.</div>
-
-    <div class="stats">
-      <div class="stat"><div class="k">Запрос</div><div class="v" data-stat-sent="${i}">—</div></div>
-      <div class="stat"><div class="k">Время «размышления»</div><div class="v" data-stat-time="${i}">—</div></div>
-      <div class="stat"><div class="k">Контекст (промпт)</div><div class="v" data-stat-prompt="${i}">—</div></div>
-      <div class="stat"><div class="k">Всего токенов</div><div class="v" data-stat-total="${i}">—</div></div>
-    </div>
-
-    <label class="toggle">
-      <input type="checkbox" data-show-request="${i}">
-      Показать сырой запрос (что реально уходит в нейросеть)
-    </label>
-    <div class="request-block" data-request-wrap="${i}" hidden>
-      <pre class="request-json" data-request="${i}">Отправьте запрос — здесь появится его тело.</pre>
-    </div>
-  </div>`;
-}
-
-// Сборка табов
-const tabsEl = document.getElementById('tabs');
-const bodyEl = document.getElementById('tab-body');
-let tabsHtml = '', panelsHtml = '';
-for (let i = 1; i <= TAB_COUNT; i++) {
-  const title = i === 1 ? 'Модели' : 'Вкладка ' + i;
-  tabsHtml += `<button class="tab-btn${i === 1 ? ' active' : ''}" data-tab="${i}">${title}</button>`;
-  panelsHtml += (i === 1 ? modelsPanelTemplate() : panelTemplate(i));
-}
-tabsEl.innerHTML = tabsHtml;
-bodyEl.innerHTML = panelsHtml;
-document.querySelector('[data-panel="1"]').classList.add('active');
-
-// Переключение вкладок
-tabsEl.addEventListener('click', (e) => {
+// ===== ПЕРЕКЛЮЧЕНИЕ ВКЛАДОК =====
+document.querySelector('.tabs').addEventListener('click', e => {
   const btn = e.target.closest('[data-tab]');
   if (!btn) return;
-  const i = btn.dataset.tab;
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === i));
-  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.dataset.panel === i));
+  const tab = btn.dataset.tab;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + tab));
 });
 
-// Получение списка моделей (первая вкладка)
-bodyEl.addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-load-models]');
-  if (!btn) return;
-
-  const address = document.getElementById('address').value.trim();
-  const statusEl = document.querySelector('[data-status="1"]');
-  const listEl = document.querySelector('[data-models-list="1"]');
-
-  if (!address) { setStatus(statusEl, 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
-
-  btn.disabled = true;
-  setStatus(statusEl, 'Запрашиваю список моделей…', '');
-  listEl.innerHTML = '';
-
-  try {
-    const resp = await fetch('/api/models', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ address }),
-    });
-    const data = await resp.json();
-
-    if (data.request) {
-      document.querySelector('[data-request="1"]').textContent = JSON.stringify(data.request, null, 2);
-      document.querySelector('[data-request-wrap="1"]').hidden = false;
-    }
-
-    if (!data.ok) {
-      setStatus(statusEl, '✗ ' + (data.error || 'Ошибка') + (data.detail ? ('\n' + data.detail) : ''), 'err');
-      return;
-    }
-
-    document.querySelector('[data-models-time="1"]').textContent = data.elapsed_seconds + ' с';
-    document.querySelector('[data-models-count="1"]').textContent = data.models.length;
-
-    if (!data.models.length) {
-      setStatus(statusEl, 'Нейросеть не вернула ни одной модели.', 'err');
-      return;
-    }
-
-    listEl.innerHTML = data.models
-      .map(m => `<button type="button" class="model-chip" data-model="${escapeHtml(m)}">${escapeHtml(m)}</button>`)
-      .join('');
-    setStatus(statusEl, '✓ Кликните по модели, чтобы выбрать её для всех вкладок.', 'ok');
-  } catch (err) {
-    const hint = (err && err.message === 'Failed to fetch')
-      ? ' — стенд-сервер недоступен. Открой страницу по адресу сервера (http://<ip>:8000/), а не как файл, и проверь, что server.py запущен.'
-      : '';
-    setStatus(statusEl, '✗ Ошибка обращения к стенду: ' + (err.message || err) + hint, 'err');
-  } finally {
-    btn.disabled = false;
-  }
+// ===== ТОГЛ-АККОРДЕОН =====
+document.addEventListener('click', e => {
+  const header = e.target.closest('.toggle-header[data-target]');
+  if (!header) return;
+  const wrap = document.getElementById(header.dataset.target);
+  if (!wrap) return;
+  wrap.hidden = !wrap.hidden;
+  header.classList.toggle('open', !wrap.hidden);
 });
 
-// Клик по модели — подставить в общее поле
-bodyEl.addEventListener('click', (e) => {
-  const chip = e.target.closest('[data-model]');
-  if (!chip) return;
-  document.getElementById('model').value = chip.dataset.model;
-  setStatus(document.querySelector('[data-status="1"]'), '✓ Выбрана модель: ' + chip.dataset.model, 'ok');
-});
-
-// Тогл «Показать сырой запрос» на вкладках-формах
-bodyEl.addEventListener('change', (e) => {
-  const cb = e.target.closest('[data-show-request]');
-  if (!cb) return;
-  const i = cb.dataset.showRequest;
-  document.querySelector('[data-request-wrap="' + i + '"]').hidden = !cb.checked;
-});
-
-// Отправка запроса
-bodyEl.addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-send]');
-  if (!btn) return;
-  const i = btn.dataset.send;
-
-  const address = document.getElementById('address').value.trim();
-  const model = document.getElementById('model').value.trim();
-  const tempRaw = document.getElementById('temp-' + i).value.trim();
-  const prompt = document.getElementById('prompt-' + i).value;
-
-  const statusEl = document.querySelector('[data-status="' + i + '"]');
-  const answerEl = document.querySelector('[data-answer="' + i + '"]');
-
-  if (!address) { setStatus(statusEl, 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
-  if (!model) { setStatus(statusEl, 'Укажите название модели наверху.', 'err'); return; }
-  if (!prompt.trim()) { setStatus(statusEl, 'Введите промпт.', 'err'); return; }
-
-  const temperature = parseFloat(tempRaw);
-  const sentAt = new Date();
-
-  btn.disabled = true;
-  setStatus(statusEl, 'Запрос отправлен, нейросеть думает…', '');
-  document.querySelector('[data-stat-sent="' + i + '"]').textContent = sentAt.toLocaleTimeString();
-  document.querySelector('[data-stat-time="' + i + '"]').textContent = '…';
-
-  try {
-    const resp = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        address, model, prompt,
-        temperature: isNaN(temperature) ? 0.7 : temperature,
-      }),
-    });
-    const data = await resp.json();
-
-    if (!data.ok) {
-      setStatus(statusEl, '✗ ' + (data.error || 'Ошибка') + (data.detail ? ('\n' + data.detail) : ''), 'err');
-      btn.disabled = false;
-      return;
-    }
-
-    answerEl.textContent = data.answer || '(пустой ответ)';
-    answerEl.classList.remove('empty');
-
-    if (data.request) {
-      document.querySelector('[data-request="' + i + '"]').textContent =
-        JSON.stringify(data.request.body, null, 2);
-    }
-
-    const u = data.usage || {};
-    document.querySelector('[data-stat-time="' + i + '"]').textContent = data.elapsed_seconds + ' с';
-    document.querySelector('[data-stat-prompt="' + i + '"]').textContent = fmt(u.prompt_tokens);
-    document.querySelector('[data-stat-total="' + i + '"]').textContent = fmt(u.total_tokens);
-
-    setStatus(statusEl, '✓ Ответ получен · модель: ' + (data.model || model || '—'), 'ok');
-  } catch (err) {
-    const hint = (err && err.message === 'Failed to fetch')
-      ? ' — стенд-сервер недоступен. Открой страницу по адресу сервера (http://<ip>:8000/), а не как файл, и проверь, что server.py запущен.'
-      : '';
-    setStatus(statusEl, '✗ Ошибка обращения к стенду: ' + (err.message || err) + hint, 'err');
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-// Клик по порту в шпаргалке — подставить порт в поле адреса
-document.addEventListener('click', (e) => {
+// ===== ШПАРГАЛКА: клик по порту =====
+document.addEventListener('click', e => {
   const chip = e.target.closest('[data-fill-port]');
   if (!chip) return;
-  const port = chip.dataset.fillPort;
   const addrEl = document.getElementById('address');
-  // Заменяем порт в текущем адресе, или просто ставим нужный если формат не распознан
-  addrEl.value = addrEl.value.replace(/:\d+\/?$/, ':' + port).replace(/([^/\d]):(\d)/, '$1:$2') || ('http://192.168.0.35:' + port);
+  addrEl.value = addrEl.value.replace(/:\d+\/?$/, ':' + chip.dataset.fillPort) || ('http://192.168.0.35:' + chip.dataset.fillPort);
 });
 
-function setStatus(el, text, cls) {
+// ===== УТИЛИТЫ =====
+const $ = id => document.getElementById(id);
+function getAddress() { return $('address').value.trim(); }
+function getModel()   { return $('model').value.trim(); }
+function setStatus(id, text, cls) {
+  const el = $(id);
   el.textContent = text;
   el.className = 'status-line' + (cls ? ' ' + cls : '');
 }
 function fmt(v) { return (v === null || v === undefined) ? '—' : v; }
 function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+
+function showRawRequest(tabId, body) {
+  const pre    = $(tabId + '-request-wrap');
+  const toggle = $(tabId + '-request-toggle');
+  pre.textContent = JSON.stringify(body, null, 2);
+  pre.hidden = false;
+  toggle.classList.add('open');
+}
+
+function updateStats(tabId, data) {
+  const u = data.usage || {};
+  $(tabId + '-stat-time').textContent   = data.elapsed_seconds + ' с';
+  $(tabId + '-stat-prompt').textContent = fmt(u.prompt_tokens);
+  $(tabId + '-stat-total').textContent  = fmt(u.total_tokens);
+}
+
+async function postJSON(url, body) {
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return resp.json();
+}
+
+// ===== ВКЛАДКА 1: МОДЕЛИ =====
+$('models-btn').addEventListener('click', async () => {
+  const address = getAddress();
+  if (!address) { setStatus('models-status', 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
+
+  const btn = $('models-btn');
+  btn.disabled = true;
+  setStatus('models-status', 'Запрашиваю список моделей…', '');
+  $('models-list').innerHTML = '';
+
+  try {
+    const data = await postJSON('/api/models', { address });
+
+    if (data.request) showRawRequest('models', data.request);
+
+    if (!data.ok) {
+      setStatus('models-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
+      return;
+    }
+
+    $('models-stat-time').textContent  = data.elapsed_seconds + ' с';
+    $('models-stat-count').textContent = data.models.length;
+
+    if (!data.models.length) {
+      setStatus('models-status', 'Нейросеть не вернула ни одной модели.', 'err');
+      return;
+    }
+    $('models-list').innerHTML = data.models
+      .map(m => `<button type="button" class="model-chip" data-model="${escapeHtml(m)}">${escapeHtml(m)}</button>`)
+      .join('');
+    setStatus('models-status', '✓ Кликните по модели, чтобы выбрать её для всех вкладок.', 'ok');
+  } catch (err) {
+    setStatus('models-status', '✗ ' + fetchHint(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('models-list').addEventListener('click', e => {
+  const chip = e.target.closest('[data-model]');
+  if (!chip) return;
+  $('model').value = chip.dataset.model;
+  setStatus('models-status', '✓ Выбрана модель: ' + chip.dataset.model, 'ok');
+});
+
+// ===== ВКЛАДКА 2: СТЕНДЭЛОН =====
+$('standalone-btn').addEventListener('click', async () => {
+  const address = getAddress(), model = getModel();
+  const prompt  = $('standalone-prompt').value;
+  const temp    = parseFloat($('standalone-temp').value) || 0.7;
+
+  if (!address) { setStatus('standalone-status', 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
+  if (!model)   { setStatus('standalone-status', 'Укажите название модели наверху.', 'err'); return; }
+  if (!prompt.trim()) { setStatus('standalone-status', 'Введите промпт.', 'err'); return; }
+
+  const btn = $('standalone-btn');
+  btn.disabled = true;
+  $('standalone-stat-sent').textContent = new Date().toLocaleTimeString();
+  $('standalone-stat-time').textContent = '…';
+  setStatus('standalone-status', 'Запрос отправлен, нейросеть думает…', '');
+
+  try {
+    const data = await postJSON('/api/chat', { address, model, prompt, temperature: temp });
+
+    if (!data.ok) {
+      setStatus('standalone-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
+      return;
+    }
+
+    const answerEl = $('standalone-answer');
+    answerEl.textContent = data.answer || '(пустой ответ)';
+    answerEl.classList.remove('empty');
+
+    if (data.request) showRawRequest('standalone', data.request.body);
+    updateStats('standalone', data);
+    setStatus('standalone-status', '✓ Ответ получен · модель: ' + (data.model || model), 'ok');
+  } catch (err) {
+    setStatus('standalone-status', '✗ ' + fetchHint(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ===== ВКЛАДКА 3: ИСТОРИЯ =====
+let historyMessages = [];
+
+function renderHistory() {
+  const container = $('history-chat');
+  if (!historyMessages.length) {
+    container.innerHTML = '<span class="chat-empty">Диалог пока пуст.</span>';
+    return;
+  }
+  container.innerHTML = historyMessages.map(msg => {
+    const label = msg.role === 'user' ? 'Вы' : 'Нейросеть';
+    return '<div class="chat-msg ' + escapeHtml(msg.role) + '">'
+      + '<span class="chat-role">' + label + '</span>'
+      + '<div class="chat-text">' + escapeHtml(msg.content) + '</div>'
+      + '</div>';
+  }).join('');
+  container.scrollTop = container.scrollHeight;
+}
+
+$('history-btn').addEventListener('click', async () => {
+  const address = getAddress(), model = getModel();
+  const promptEl = $('history-prompt');
+  const prompt   = promptEl.value;
+  const temp     = parseFloat($('history-temp').value) || 0.7;
+
+  if (!address) { setStatus('history-status', 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
+  if (!model)   { setStatus('history-status', 'Укажите название модели наверху.', 'err'); return; }
+  if (!prompt.trim()) { setStatus('history-status', 'Введите сообщение.', 'err'); return; }
+
+  historyMessages.push({ role: 'user', content: prompt });
+  renderHistory();
+  promptEl.value = '';
+
+  const btn = $('history-btn');
+  btn.disabled = true;
+  $('history-stat-sent').textContent = new Date().toLocaleTimeString();
+  $('history-stat-time').textContent = '…';
+  setStatus('history-status', 'Запрос отправлен, нейросеть думает…', '');
+
+  try {
+    const data = await postJSON('/api/chat', { address, model, messages: historyMessages, temperature: temp });
+
+    if (!data.ok) {
+      historyMessages.pop();
+      renderHistory();
+      setStatus('history-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
+      return;
+    }
+
+    historyMessages.push({ role: 'assistant', content: data.answer || '' });
+    renderHistory();
+
+    if (data.request) showRawRequest('history', data.request.body);
+    updateStats('history', data);
+    setStatus('history-status', '✓ Ответ получен · модель: ' + (data.model || model), 'ok');
+  } catch (err) {
+    historyMessages.pop();
+    renderHistory();
+    setStatus('history-status', '✗ ' + fetchHint(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('history-clear').addEventListener('click', () => {
+  historyMessages = [];
+  renderHistory();
+  setStatus('history-status', '', '');
+  ['history-stat-sent','history-stat-time','history-stat-prompt','history-stat-total']
+    .forEach(id => { $(id).textContent = '—'; });
+  const wrap = $('history-request-wrap');
+  wrap.hidden = true;
+  $('history-request-toggle').classList.remove('open');
+});
+
+// ===== ВКЛАДКА 4: АГЕНТЫ =====
+let agentFiles = [], selectedAgentIdx = null;
+
+async function loadAgents() {
+  try {
+    const resp = await fetch('/api/agents');
+    const data = await resp.json();
+    agentFiles = (data.ok && data.files) || [];
+  } catch (_) {
+    agentFiles = [];
+  }
+  renderFileButtons('agents', agentFiles, () => selectedAgentIdx, v => { selectedAgentIdx = v; }, 'Агент: ');
+}
+
+$('agents-btn').addEventListener('click', async () => {
+  const address = getAddress(), model = getModel();
+  const prompt  = $('agents-prompt').value;
+  const temp    = parseFloat($('agents-temp').value) || 0.7;
+
+  if (!address) { setStatus('agents-status', 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
+  if (!model)   { setStatus('agents-status', 'Укажите название модели наверху.', 'err'); return; }
+  if (!prompt.trim()) { setStatus('agents-status', 'Введите промпт.', 'err'); return; }
+
+  const messages = selectedAgentIdx !== null
+    ? [{ role: 'system', content: agentFiles[selectedAgentIdx].content }, { role: 'user', content: prompt }]
+    : [{ role: 'user', content: prompt }];
+
+  await sendWithMessages('agents', { address, model, messages, temperature: temp });
+});
+
+// ===== ВКЛАДКА 5: ИНСТРУМЕНТЫ =====
+let toolFiles = [], selectedToolIdx = null;
+
+async function loadTools() {
+  try {
+    const resp = await fetch('/api/tools');
+    const data = await resp.json();
+    toolFiles = (data.ok && data.files) || [];
+  } catch (_) {
+    toolFiles = [];
+  }
+  renderFileButtons('tools', toolFiles, () => selectedToolIdx, v => { selectedToolIdx = v; }, 'Инструмент: ');
+}
+
+$('tools-btn').addEventListener('click', async () => {
+  const address = getAddress(), model = getModel();
+  const prompt  = $('tools-prompt').value;
+  const temp    = parseFloat($('tools-temp').value) || 0.7;
+
+  if (!address) { setStatus('tools-status', 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
+  if (!model)   { setStatus('tools-status', 'Укажите название модели наверху.', 'err'); return; }
+  if (!prompt.trim()) { setStatus('tools-status', 'Введите промпт.', 'err'); return; }
+
+  const messages = selectedToolIdx !== null
+    ? [{ role: 'system', content: toolFiles[selectedToolIdx].content }, { role: 'user', content: prompt }]
+    : [{ role: 'user', content: prompt }];
+
+  await sendWithMessages('tools', { address, model, messages, temperature: temp });
+});
+
+// ===== ОБЩАЯ ФУНКЦИЯ: отправить с массивом messages =====
+async function sendWithMessages(tabId, reqBody) {
+  const btn = $(tabId + '-btn');
+  btn.disabled = true;
+  $(tabId + '-stat-sent').textContent = new Date().toLocaleTimeString();
+  $(tabId + '-stat-time').textContent = '…';
+  setStatus(tabId + '-status', 'Запрос отправлен, нейросеть думает…', '');
+
+  try {
+    const data = await postJSON('/api/chat', reqBody);
+
+    if (!data.ok) {
+      setStatus(tabId + '-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
+      return;
+    }
+
+    const answerEl = $(tabId + '-answer');
+    answerEl.textContent = data.answer || '(пустой ответ)';
+    answerEl.classList.remove('empty');
+
+    if (data.request) showRawRequest(tabId, data.request.body);
+    updateStats(tabId, data);
+    setStatus(tabId + '-status', '✓ Ответ получен · модель: ' + (data.model || reqBody.model), 'ok');
+  } catch (err) {
+    setStatus(tabId + '-status', '✗ ' + fetchHint(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ===== ОБЩАЯ ФУНКЦИЯ: рисует кнопки файлов (агенты / инструменты) =====
+function renderFileButtons(tabId, files, getSelected, setSelected, labelPrefix) {
+  const container = $(tabId + '-buttons');
+  const label     = $(tabId + '-selected-label');
+
+  if (!files.length) {
+    container.innerHTML = `<span style="color:var(--muted);font-size:13px">Нет файлов в папке ${tabId}/</span>`;
+    return;
+  }
+
+  container.innerHTML = files
+    .map((f, idx) => `<button type="button" class="file-btn" data-file-idx="${idx}">${escapeHtml(f.title)}</button>`)
+    .join('');
+
+  container.addEventListener('click', e => {
+    const btn = e.target.closest('[data-file-idx]');
+    if (!btn) return;
+    const idx = parseInt(btn.dataset.fileIdx);
+
+    if (getSelected() === idx) {
+      setSelected(null);
+      btn.classList.remove('active');
+      label.hidden = true;
+    } else {
+      container.querySelectorAll('.file-btn').forEach(b => b.classList.remove('active'));
+      setSelected(idx);
+      btn.classList.add('active');
+      label.textContent = '→ ' + (labelPrefix || 'Подключён: ') + files[idx].title;
+      label.hidden = false;
+    }
+  });
+}
+
+// ===== HELPER: текст ошибки с подсказкой про сервер =====
+function fetchHint(err) {
+  if (err && err.message === 'Failed to fetch') {
+    return 'Стенд-сервер недоступен. Открой страницу по адресу сервера (http://<ip>:8000/), ' +
+           'не как файл, и проверь, что server.py запущен.';
+  }
+  return err.message || String(err);
+}
+
+// ===== ИНИЦИАЛИЗАЦИЯ =====
+loadAgents();
+loadTools();
 </script>
 </body>
 </html>
