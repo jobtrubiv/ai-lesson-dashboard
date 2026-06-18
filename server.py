@@ -13,6 +13,12 @@
 Браузер шлёт запрос не напрямую в нейросеть, а на этот Python-сервер
 (эндпоинт POST /api/chat), а сервер уже проксирует его в нейросеть. Так нет
 проблем с CORS и адрес можно менять прямо в интерфейсе.
+
+/api/chat и /api/tool-chat используют SSE-поток:
+  - первое событие «request»  — тело запроса к нейросети (до её ответа)
+  - далее «tool_step»          — вызов инструмента + результат (для tool-chat)
+  - последнее событие «response» — ответ нейросети со статистикой
+  - при ошибке — событие «error»
 """
 
 import json
@@ -29,9 +35,15 @@ from pathlib import Path
 
 HERE       = Path(__file__).resolve().parent
 INDEX_FILE = HERE / "index.html"
+ROLES_DIR  = HERE / "roles"
+LLM_DIR    = HERE / "models"
 AGENTS_DIR = HERE / "agents"
 TOOLS_DIR  = HERE / "tools"
 OUTPUT_DIR = HERE / "output"
+IMAGES_DIR = HERE / "images"
+
+IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+               ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}
 
 # Описания и примеры вызова для каждого инструмента (используются в комбинированных промптах).
 TOOL_META = {
@@ -114,68 +126,6 @@ def load_folder(folder: "Path") -> list:
     return files
 
 
-def call_neural_network(payload: dict) -> dict:
-    """Проксирует чат-запрос в OpenAI-совместимый эндпоинт и собирает статистику."""
-    base_url = normalize_base_url(payload.get("address", ""))
-    model = (payload.get("model") or "").strip() or "default"
-    api_key = (payload.get("api_key") or "").strip()
-    temperature = payload.get("temperature", 0.7)
-
-    messages = payload.get("messages")
-    if not messages:
-        prompt = payload.get("prompt", "")
-        messages = [{"role": "user", "content": prompt}]
-
-    url = base_url + "/v1/chat/completions"
-    body = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "stream": False,
-    }
-    data = json.dumps(body).encode("utf-8")
-
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = "Bearer " + api_key
-
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-
-    started = time.perf_counter()
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        raw = resp.read().decode("utf-8")
-    elapsed = time.perf_counter() - started
-
-    result = json.loads(raw)
-
-    # Текст ответа
-    choices = result.get("choices") or []
-    answer = ""
-    if choices:
-        answer = (choices[0].get("message") or {}).get("content", "") or ""
-
-    # Статистика по токенам
-    usage = result.get("usage") or {}
-
-    return {
-        "ok": True,
-        "answer": answer,
-        "elapsed_seconds": round(elapsed, 3),
-        "model": result.get("model", model),
-        "usage": {
-            "prompt_tokens": usage.get("prompt_tokens"),
-            "completion_tokens": usage.get("completion_tokens"),
-            "total_tokens": usage.get("total_tokens"),
-        },
-        "url": url,
-        "request": {
-            "method": "POST",
-            "url": url,
-            "body": body,
-        },
-    }
-
-
 def list_models(payload: dict) -> dict:
     """Запрашивает список доступных моделей у OpenAI-совместимого эндпоинта."""
     base_url = normalize_base_url(payload.get("address", ""))
@@ -218,6 +168,47 @@ def list_models(payload: dict) -> dict:
             "headers": headers,
         },
     }
+
+
+def get_model_info(payload: dict) -> dict:
+    """Запрашивает детали модели через Ollama /api/show. Возвращает context_length если доступно."""
+    base_url = normalize_base_url(payload.get("address", ""))
+    model    = (payload.get("model") or "").strip()
+    if not model:
+        raise ValueError("Не указана модель")
+
+    url  = base_url + "/api/show"
+    data = json.dumps({"name": model}).encode("utf-8")
+    req  = urllib.request.Request(url, data=data,
+                                  headers={"Content-Type": "application/json"}, method="POST")
+    started = time.perf_counter()
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+    elapsed = time.perf_counter() - started
+
+    # Ищем любой ключ вида "<arch>.context_length" в model_info
+    context_length = None
+    model_info = result.get("model_info") or result.get("modelinfo") or {}
+    for key, val in model_info.items():
+        if key.endswith(".context_length") and isinstance(val, int):
+            context_length = val
+            break
+
+    return {
+        "ok": True,
+        "context_length": context_length,
+        "elapsed_seconds": round(elapsed, 3),
+    }
+
+
+def split_thinking(text: str) -> tuple:
+    """Отделяет <think>...</think> от остального ответа. Возвращает (thinking, clean_answer)."""
+    if not text:
+        return "", ""
+    m = re.search(r"<think>(.*?)</think>(.*)", text, flags=re.DOTALL)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    return "", text
 
 
 def extract_tool_call(text: str):
@@ -290,105 +281,6 @@ def execute_tool(name: str, params: dict) -> str:
         return f"Неизвестный инструмент: {name}"
 
 
-def tool_chat(payload: dict) -> dict:
-    """
-    Чат с поддержкой инструментов.
-    Шаг 1: отправляем запрос с системным промптом инструмента.
-    Шаг 2: если модель вернула tool_call — выполняем, отправляем результат.
-    Шаг 3: возвращаем финальный ответ + все промежуточные данные.
-    """
-    base_url    = normalize_base_url(payload.get("address", ""))
-    model       = (payload.get("model") or "").strip() or "default"
-    api_key     = (payload.get("api_key") or "").strip()
-    temperature = payload.get("temperature", 0.7)
-    prompt      = payload.get("prompt", "")
-
-    # Принимаем и "tool" (одиночный, старый формат) и "tools" (массив)
-    raw_tools = payload.get("tools") or ([payload["tool"]] if payload.get("tool") else [])
-    tool_keys = [t.strip() for t in raw_tools if t]
-
-    system_prompt = build_tool_system_prompt(tool_keys)
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
-
-    url = base_url + "/v1/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = "Bearer " + api_key
-
-    def llm_call(msgs):
-        body = {"model": model, "messages": msgs, "temperature": temperature, "stream": False}
-        data = json.dumps(body).encode("utf-8")
-        req  = urllib.request.Request(url, data=data, headers=headers, method="POST")
-        t0   = time.perf_counter()
-        with urllib.request.urlopen(req, timeout=600) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-        elapsed = time.perf_counter() - t0
-        choices = result.get("choices") or []
-        answer  = (choices[0].get("message") or {}).get("content", "") if choices else ""
-        return answer, result, elapsed, body
-
-    MAX_STEPS = 6  # защита от бесконечного цикла
-
-    started    = time.perf_counter()
-    first_body = None
-    last_result = {}
-    steps = []  # [{tool_call, tool_result}, ...]
-    final_answer = ""
-
-    for step_num in range(MAX_STEPS):
-        answer, result, _elapsed, body = llm_call(messages)
-        last_result = result
-        if first_body is None:
-            first_body = body
-
-        tool_call_data = extract_tool_call(answer)
-
-        if tool_call_data is None:
-            # Модель дала финальный ответ — выходим из цикла
-            final_answer = answer
-            break
-
-        # Модель вызвала инструмент
-        tc_name   = tool_call_data.get("name", "")
-        tc_params = tool_call_data.get("parameters", {})
-        log(f"  🔧 Шаг {step_num + 1}: {tc_name}  params={tc_params}")
-        try:
-            tool_result = execute_tool(tc_name, tc_params)
-        except Exception as exc:
-            tool_result = f"Ошибка при выполнении инструмента: {exc}"
-        log(f"  🔧 Результат ({len(tool_result)} симв.): {tool_result[:120]}")
-
-        steps.append({"tool_call": tool_call_data, "tool_result": tool_result})
-
-        # Добавляем вызов и результат в историю и идём на следующую итерацию
-        messages.append({"role": "assistant", "content": answer})
-        messages.append({"role": "user", "content": f"Результат инструмента {tc_name}:\n{tool_result}"})
-    else:
-        final_answer = f"(достигнут лимит в {MAX_STEPS} шагов)"
-
-    elapsed = time.perf_counter() - started
-    usage   = last_result.get("usage") or {}
-    return {
-        "ok": True,
-        "answer": final_answer,
-        "steps": steps,
-        # backward compat для клиента — первый шаг как раньше
-        "tool_call":   steps[0]["tool_call"]   if steps else None,
-        "tool_result": steps[0]["tool_result"] if steps else None,
-        "elapsed_seconds": round(elapsed, 3),
-        "model": last_result.get("model", model),
-        "usage": {
-            "prompt_tokens":      usage.get("prompt_tokens"),
-            "completion_tokens":  usage.get("completion_tokens"),
-            "total_tokens":       usage.get("total_tokens"),
-        },
-        "request": {"method": "POST", "url": url, "body": first_body},
-    }
-
-
 class Handler(BaseHTTPRequestHandler):
     def _send_json(self, obj, status=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -398,12 +290,233 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _stream_events(self, fn):
+        """
+        Запускает SSE-поток. fn(emit) вызывает emit(type, data) для каждого события.
+        Первый вызов emit делается ДО обращения к нейросети — браузер видит
+        тело запроса сразу, не дожидаясь ответа.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def emit(event_type, data):
+            payload = json.dumps({"type": event_type, **data}, ensure_ascii=False)
+            msg = ("data: " + payload + "\n\n").encode("utf-8")
+            try:
+                self.wfile.write(msg)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        try:
+            fn(emit)
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8")
+            except Exception:
+                pass
+            log(f"  ✗ HTTP {e.code} {e.reason} от нейросети\n{detail}")
+            emit("error", {"ok": False, "error": f"Нейросеть вернула HTTP {e.code}: {e.reason}", "detail": detail})
+        except urllib.error.URLError as e:
+            log(f"  ✗ Не достучались до нейросети: {e.reason}")
+            emit("error", {"ok": False, "error": f"Не удалось подключиться к нейросети: {e.reason}"})
+        except Exception as e:
+            log("  ✗ Внутренняя ошибка:\n" + traceback.format_exc())
+            emit("error", {"ok": False, "error": str(e)})
+
+    def _handle_chat_stream(self, payload):
+        def run(emit):
+            base_url    = normalize_base_url(payload.get("address", ""))
+            model       = (payload.get("model") or "").strip() or "default"
+            api_key     = (payload.get("api_key") or "").strip()
+            temperature = payload.get("temperature", 0.7)
+
+            messages = payload.get("messages")
+            if not messages:
+                prompt = payload.get("prompt", "")
+                messages = [{"role": "user", "content": prompt}]
+
+            url  = base_url + "/v1/chat/completions"
+            body = {"model": model, "messages": messages, "temperature": temperature, "stream": False}
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = "Bearer " + api_key
+
+            # Шлём тело запроса клиенту ДО обращения к нейросети
+            emit("request", {"method": "POST", "url": url, "body": body})
+
+            data_bytes = json.dumps(body).encode("utf-8")
+            req = urllib.request.Request(url, data=data_bytes, headers=headers, method="POST")
+            started = time.perf_counter()
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                raw = resp.read().decode("utf-8")
+            elapsed = time.perf_counter() - started
+
+            result  = json.loads(raw)
+            choices = result.get("choices") or []
+            raw_answer = (choices[0].get("message") or {}).get("content") or "" if choices else ""
+            thinking, answer = split_thinking(raw_answer)
+            usage   = result.get("usage") or {}
+
+            log(f"  ✓ {url}  за {round(elapsed, 3)} с  content={repr(raw_answer[:120])}")
+            emit("response", {
+                "ok": True,
+                "answer": answer,
+                "thinking": thinking,
+                "elapsed_seconds": round(elapsed, 3),
+                "model": result.get("model", model),
+                "usage": {
+                    "prompt_tokens":     usage.get("prompt_tokens"),
+                    "completion_tokens": usage.get("completion_tokens"),
+                    "total_tokens":      usage.get("total_tokens"),
+                },
+            })
+
+        self._stream_events(run)
+
+    def _handle_tool_chat_stream(self, payload):
+        def run(emit):
+            base_url    = normalize_base_url(payload.get("address", ""))
+            model       = (payload.get("model") or "").strip() or "default"
+            api_key     = (payload.get("api_key") or "").strip()
+            temperature = payload.get("temperature", 0.7)
+            prompt      = payload.get("prompt", "")
+
+            raw_tools = payload.get("tools") or ([payload["tool"]] if payload.get("tool") else [])
+            tool_keys = [t.strip() for t in raw_tools if t]
+            system_prompt = build_tool_system_prompt(tool_keys)
+
+            messages = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            messages.append({"role": "user", "content": prompt})
+
+            url = base_url + "/v1/chat/completions"
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = "Bearer " + api_key
+
+            def llm_call(msgs):
+                body = {"model": model, "messages": msgs, "temperature": temperature, "stream": False}
+                data = json.dumps(body).encode("utf-8")
+                req  = urllib.request.Request(url, data=data, headers=headers, method="POST")
+                t0   = time.perf_counter()
+                with urllib.request.urlopen(req, timeout=600) as resp:
+                    result = json.loads(resp.read().decode("utf-8"))
+                choices = result.get("choices") or []
+                answer  = (choices[0].get("message") or {}).get("content") or "" if choices else ""
+                return answer, result, body
+
+            MAX_STEPS     = 6
+            started       = time.perf_counter()
+            last_result   = {}
+            steps         = []
+            final_answer  = ""
+            final_thinking = ""
+
+            for step_num in range(MAX_STEPS):
+                # Перед каждым вызовом LLM шлём актуальное тело запроса клиенту
+                cur_body = {"model": model, "messages": messages, "temperature": temperature, "stream": False}
+                emit("request", {"method": "POST", "url": url, "body": cur_body, "step": step_num})
+
+                answer, result, _body = llm_call(messages)
+                last_result = result
+                log(f"  ← шаг {step_num}: content={repr((answer or '')[:200])}")
+
+                thinking, clean = split_thinking(answer or "")
+                tool_call_data = extract_tool_call(answer or "")
+
+                if tool_call_data is None:
+                    final_answer   = clean
+                    final_thinking = thinking
+                    break
+
+                tc_name   = tool_call_data.get("name", "")
+                tc_params = tool_call_data.get("parameters", {})
+                log(f"  🔧 Шаг {step_num + 1}: {tc_name}  params={tc_params}")
+                try:
+                    tool_result = execute_tool(tc_name, tc_params)
+                except Exception as exc:
+                    tool_result = f"Ошибка при выполнении инструмента: {exc}"
+                log(f"  🔧 Результат ({len(tool_result)} симв.): {tool_result[:120]}")
+
+                steps.append({"tool_call": tool_call_data, "tool_result": tool_result})
+                emit("tool_step", {
+                    "index":       len(steps) - 1,
+                    "tool_call":   tool_call_data,
+                    "tool_result": tool_result,
+                    "thinking":    thinking,
+                })
+
+                messages.append({"role": "assistant", "content": answer})
+                messages.append({"role": "user", "content": (
+                    f"Результат инструмента {tc_name}:\n{tool_result}\n\n"
+                    "Теперь дай краткий финальный ответ пользователю на основе этого результата."
+                )})
+            else:
+                final_answer = f"(достигнут лимит шагов: {MAX_STEPS})"
+
+            if not final_answer and steps:
+                final_answer = f"(модель выполнила {len(steps)} шаг(а) инструментов, но не дала текстового ответа)"
+
+            elapsed = time.perf_counter() - started
+            usage   = last_result.get("usage") or {}
+
+            log(f"  ✓ {url}  за {round(elapsed, 3)} с")
+            emit("response", {
+                "ok": True,
+                "answer": final_answer,
+                "thinking": final_thinking,
+                "steps":       steps,
+                "tool_call":   steps[0]["tool_call"]   if steps else None,
+                "tool_result": steps[0]["tool_result"] if steps else None,
+                "elapsed_seconds": round(elapsed, 3),
+                "model": last_result.get("model", model),
+                "usage": {
+                    "prompt_tokens":     usage.get("prompt_tokens"),
+                    "completion_tokens": usage.get("completion_tokens"),
+                    "total_tokens":      usage.get("total_tokens"),
+                },
+            })
+
+        self._stream_events(run)
+
     def do_GET(self):
+        if self.path == "/api/roles":
+            self._send_json({"ok": True, "files": load_folder(ROLES_DIR)})
+            return
+        if self.path == "/api/llm":
+            images = []
+            if IMAGES_DIR.is_dir():
+                for p in sorted(IMAGES_DIR.iterdir()):
+                    if p.suffix.lower() in IMAGE_TYPES:
+                        images.append("/images/" + p.name)
+            self._send_json({"ok": True, "images": images})
+            return
         if self.path == "/api/agents":
             self._send_json({"ok": True, "files": load_folder(AGENTS_DIR)})
             return
         if self.path == "/api/tools":
             self._send_json({"ok": True, "files": load_folder(TOOLS_DIR)})
+            return
+        if self.path.startswith("/images/"):
+            name = self.path[len("/images/"):]
+            p = IMAGES_DIR / name
+            mime = IMAGE_TYPES.get(p.suffix.lower())
+            if mime and p.is_file():
+                data = p.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_error(404, "Не найдено")
             return
         if self.path in ("/", "/index.html"):
             try:
@@ -420,7 +533,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, "Не найдено")
 
     def do_POST(self):
-        if self.path not in ("/api/chat", "/api/models", "/api/tool-chat"):
+        if self.path not in ("/api/chat", "/api/models", "/api/tool-chat", "/api/model-info"):
             self.send_error(404, "Не найдено")
             return
 
@@ -434,35 +547,45 @@ class Handler(BaseHTTPRequestHandler):
 
         log(f"→ {self.path}  адрес={payload.get('address')!r}  модель={payload.get('model')!r}")
 
-        try:
-            if self.path == "/api/models":
-                result = list_models(payload)
-            elif self.path == "/api/tool-chat":
-                result = tool_chat(payload)
-            else:
-                result = call_neural_network(payload)
-            log(f"  ✓ {result.get('url')}  за {result.get('elapsed_seconds')} с")
-            self._send_json(result)
-        except urllib.error.HTTPError as e:
-            detail = ""
+        if self.path == "/api/models":
             try:
-                detail = e.read().decode("utf-8")
+                result = list_models(payload)
+                log(f"  ✓ {result.get('url')}  за {result.get('elapsed_seconds')} с")
+                self._send_json(result)
+            except urllib.error.HTTPError as e:
+                detail = ""
+                try:
+                    detail = e.read().decode("utf-8")
+                except Exception:
+                    pass
+                log(f"  ✗ HTTP {e.code} {e.reason} от нейросети\n{detail}")
+                self._send_json(
+                    {"ok": False, "error": f"Нейросеть вернула HTTP {e.code}: {e.reason}", "detail": detail},
+                    status=200,
+                )
+            except urllib.error.URLError as e:
+                log(f"  ✗ Не достучались до нейросети: {e.reason}")
+                self._send_json(
+                    {"ok": False, "error": f"Не удалось подключиться к нейросети: {e.reason}"},
+                    status=200,
+                )
+            except Exception as e:
+                log("  ✗ Внутренняя ошибка:\n" + traceback.format_exc())
+                self._send_json({"ok": False, "error": str(e)}, status=200)
+
+        elif self.path == "/api/model-info":
+            try:
+                result = get_model_info(payload)
+                log(f"  ✓ context_length={result.get('context_length')}  за {result.get('elapsed_seconds')} с")
+                self._send_json(result)
             except Exception:
-                pass
-            log(f"  ✗ HTTP {e.code} {e.reason} от нейросети\n{detail}")
-            self._send_json(
-                {"ok": False, "error": f"Нейросеть вернула HTTP {e.code}: {e.reason}", "detail": detail},
-                status=200,
-            )
-        except urllib.error.URLError as e:
-            log(f"  ✗ Не достучались до нейросети: {e.reason}")
-            self._send_json(
-                {"ok": False, "error": f"Не удалось подключиться к нейросети: {e.reason}"},
-                status=200,
-            )
-        except Exception as e:
-            log("  ✗ Внутренняя ошибка:\n" + traceback.format_exc())
-            self._send_json({"ok": False, "error": str(e)}, status=200)
+                self._send_json({"ok": False, "context_length": None})
+
+        elif self.path == "/api/chat":
+            self._handle_chat_stream(payload)
+
+        elif self.path == "/api/tool-chat":
+            self._handle_tool_chat_stream(payload)
 
     def log_message(self, fmt, *args):
         # Короткий лог в консоль

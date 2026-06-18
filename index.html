@@ -75,6 +75,7 @@
     font-size: 14px;
   }
   .tab-btn.active { background: var(--panel-2); color: var(--text); border-color: var(--accent); }
+  .tab-sep { width: 1px; background: var(--border); margin: 6px 6px 0; align-self: stretch; }
   .tab-body {
     background: var(--panel-2);
     border: 1px solid var(--border);
@@ -228,6 +229,34 @@
   .tool-trace-pre.call   { color: #ffd080; border-color: #6a5010; }
   .tool-trace-pre.result { color: var(--ok); border-color: #1a5c3a; }
 
+  /* Блок размышлений модели */
+  details.thinking { margin-top: 12px; border: 1px solid #3d3010; border-radius: 8px; overflow: hidden; }
+  details.thinking summary {
+    background: #1e1608;
+    padding: 9px 14px;
+    font-size: 12px;
+    color: #9a7830;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+  }
+  details.thinking summary::after { content: '∨'; transition: transform .2s; }
+  details.thinking[open] summary::after { transform: rotate(180deg); }
+  details.thinking pre {
+    margin: 0;
+    padding: 10px 14px;
+    background: #13100a;
+    color: #c8a060;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 280px;
+    overflow-y: auto;
+  }
+
   /* Тогл-аккордеон */
   .toggle-header {
     display: flex;
@@ -305,6 +334,9 @@
     .cheatsheet { position: static; width: 100%; margin-bottom: 12px; }
     .connection, .stats { grid-template-columns: 1fr 1fr; }
   }
+  #lightbox { display:none; position:fixed; inset:0; background:rgba(0,0,0,.88); z-index:1000; cursor:zoom-out; align-items:center; justify-content:center; }
+  #lightbox.open { display:flex; }
+  #lightbox img { max-width:95vw; max-height:95vh; object-fit:contain; border-radius:6px; box-shadow:0 8px 40px rgba(0,0,0,.6); }
 </style>
 </head>
 <body>
@@ -338,10 +370,13 @@
 
   <div class="tabs">
     <button class="tab-btn active" data-tab="models">Модели</button>
-    <button class="tab-btn" data-tab="standalone">Стендэлон</button>
+    <button class="tab-btn" data-tab="standalone">Промпты</button>
     <button class="tab-btn" data-tab="history">История</button>
-    <button class="tab-btn" data-tab="agents">Агенты</button>
+    <button class="tab-btn" data-tab="roles">Роли</button>
+    <span class="tab-sep"></span>
+    <button class="tab-btn" data-tab="llm">Механика</button>
     <button class="tab-btn" data-tab="tools">Инструменты</button>
+    <button class="tab-btn" data-tab="agents">Агенты</button>
   </div>
 
   <div class="tab-body">
@@ -356,6 +391,7 @@
       <button class="btn" id="models-btn">Получить список моделей</button>
       <div class="status-line" id="models-status"></div>
       <div class="models-list" id="models-list"></div>
+      <div id="models-context-info" style="margin-top:12px;min-height:20px;font-size:13px;color:var(--muted)"></div>
 
       <div class="stats" style="grid-template-columns:repeat(2,1fr);margin-top:14px">
         <div class="stat"><div class="k">Время ответа</div><div class="v" id="models-stat-time">—</div></div>
@@ -384,6 +420,7 @@
 
       <button class="btn" id="standalone-btn">Отправить запрос</button>
       <div class="status-line" id="standalone-status"></div>
+      <div id="standalone-thinking"></div>
       <div class="answer empty" id="standalone-answer">Здесь появится ответ нейросети.</div>
 
       <div class="stats">
@@ -427,6 +464,7 @@
         <button class="btn btn-secondary" style="margin-top:0" id="history-clear">Очистить историю</button>
       </div>
       <div class="status-line" id="history-status"></div>
+      <div id="history-thinking"></div>
 
       <div class="stats">
         <div class="stat"><div class="k">Запрос</div><div class="v" id="history-stat-sent">—</div></div>
@@ -443,44 +481,51 @@
     </div>
 
     <!-- ===== ВКЛАДКА 4: АГЕНТЫ ===== -->
-    <div class="tab-panel" id="panel-agents">
+    <div class="tab-panel" id="panel-roles">
       <p style="margin-top:0;color:var(--muted);font-size:14px">
         Выберите агента — его описание уйдёт как системный промпт (role: system).
-        В сыром запросе видно, как формируется массив <code style="font-size:12px">messages</code>.
+        История накапливается: смотрите «сырой запрос» — <code style="font-size:12px">messages</code> растёт с каждым сообщением.
       </p>
 
-      <div class="file-buttons" id="agents-buttons">
+      <div class="file-buttons" id="roles-buttons">
         <span style="color:var(--muted);font-size:13px">Загрузка…</span>
       </div>
-      <div class="file-selected-label" id="agents-selected-label" hidden></div>
+      <div class="file-selected-label" id="roles-selected-label" hidden></div>
 
-      <div class="row">
+      <div class="chat-history" id="roles-chat">
+        <span class="chat-empty">Диалог пока пуст.</span>
+      </div>
+
+      <div class="row" style="margin-top:14px">
         <div class="col">
-          <label for="agents-prompt">Промпт</label>
-          <textarea id="agents-prompt" placeholder="Введите запрос к нейросети…"></textarea>
+          <label for="roles-prompt">Сообщение</label>
+          <textarea id="roles-prompt" placeholder="Введите запрос к нейросети…" style="min-height:80px"></textarea>
         </div>
         <div class="col" style="max-width:160px">
-          <label for="agents-temp">Температура</label>
-          <input type="text" id="agents-temp" value="0.7">
+          <label for="roles-temp">Температура</label>
+          <input type="text" id="roles-temp" value="0.7">
         </div>
       </div>
 
-      <button class="btn" id="agents-btn">Отправить запрос</button>
-      <div class="status-line" id="agents-status"></div>
-      <div class="answer empty" id="agents-answer">Здесь появится ответ нейросети.</div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="btn" style="margin-top:0" id="roles-btn">Отправить</button>
+        <button class="btn btn-secondary" style="margin-top:0" id="roles-clear">Очистить историю</button>
+      </div>
+      <div class="status-line" id="roles-status"></div>
+      <div id="roles-thinking"></div>
 
       <div class="stats">
-        <div class="stat"><div class="k">Запрос</div><div class="v" id="agents-stat-sent">—</div></div>
-        <div class="stat"><div class="k">Время «размышления»</div><div class="v" id="agents-stat-time">—</div></div>
-        <div class="stat"><div class="k">Контекст (промпт)</div><div class="v" id="agents-stat-prompt">—</div></div>
-        <div class="stat"><div class="k">Всего токенов</div><div class="v" id="agents-stat-total">—</div></div>
+        <div class="stat"><div class="k">Запрос</div><div class="v" id="roles-stat-sent">—</div></div>
+        <div class="stat"><div class="k">Время «размышления»</div><div class="v" id="roles-stat-time">—</div></div>
+        <div class="stat"><div class="k">Контекст (промпт)</div><div class="v" id="roles-stat-prompt">—</div></div>
+        <div class="stat"><div class="k">Всего токенов</div><div class="v" id="roles-stat-total">—</div></div>
       </div>
 
-      <div class="toggle-header" id="agents-request-toggle" data-target="agents-request-wrap">
+      <div class="toggle-header" id="roles-request-toggle" data-target="roles-request-wrap">
         Показать сырой запрос (что реально уходит в нейросеть)
         <span class="toggle-chevron">∨</span>
       </div>
-      <pre class="request-json" id="agents-request-wrap" hidden>Выберите агента и отправьте запрос.</pre>
+      <pre class="request-json" id="roles-request-wrap" hidden>Выберите агента и отправьте запрос.</pre>
     </div>
 
     <!-- ===== ВКЛАДКА 5: ИНСТРУМЕНТЫ ===== -->
@@ -508,6 +553,7 @@
 
       <button class="btn" id="tools-btn">Отправить запрос</button>
       <div class="status-line" id="tools-status"></div>
+      <div id="tools-thinking"></div>
       <div class="answer empty" id="tools-answer">Здесь появится ответ нейросети.</div>
 
       <!-- Трейс вызова инструментов (заполняется динамически) -->
@@ -521,10 +567,68 @@
       </div>
 
       <div class="toggle-header" id="tools-request-toggle" data-target="tools-request-wrap">
-        Показать сырой запрос (что реально уходит в нейросеть)
+        <span id="tools-request-toggle-label">Показать сырой запрос (что реально уходит в нейросеть)</span>
         <span class="toggle-chevron">∨</span>
       </div>
       <pre class="request-json" id="tools-request-wrap" hidden>Выберите инструмент и отправьте запрос.</pre>
+    </div>
+
+    <!-- ===== ВКЛАДКА: МОДЕЛИ ===== -->
+    <div class="tab-panel" id="panel-llm">
+      <div id="llm-images" style="display:flex;flex-direction:column;gap:16px">
+        <span style="color:var(--muted);font-size:13px">Загрузка…</span>
+      </div>
+    </div>
+
+    <!-- ===== ВКЛАДКА: АГЕНТЫ ===== -->
+    <div class="tab-panel" id="panel-agents">
+      <p style="margin-top:0;padding:16px;background:var(--panel-2);border-radius:8px;border-left:3px solid var(--accent);color:var(--muted);font-size:14px">
+        🚧 Раздел в разработке — появится в следующей части курса.
+      </p>
+      <p style="margin-top:0;color:var(--muted);font-size:14px">
+        Выберите сценарий агента — его описание уйдёт как системный промпт (role: system).
+        История накапливается: смотрите «сырой запрос» — <code style="font-size:12px">messages</code> растёт с каждым сообщением.
+      </p>
+
+      <div class="file-buttons" id="agents-buttons">
+        <span style="color:var(--muted);font-size:13px">Загрузка…</span>
+      </div>
+      <div class="file-selected-label" id="agents-selected-label" hidden></div>
+
+      <div class="chat-history" id="agents-chat">
+        <span class="chat-empty">Диалог пока пуст.</span>
+      </div>
+
+      <div class="row" style="margin-top:14px">
+        <div class="col">
+          <label for="agents-prompt">Сообщение</label>
+          <textarea id="agents-prompt" placeholder="Введите запрос к нейросети…" style="min-height:80px"></textarea>
+        </div>
+        <div class="col" style="max-width:160px">
+          <label for="agents-temp">Температура</label>
+          <input type="text" id="agents-temp" value="0.7">
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="btn" style="margin-top:0" id="agents-btn">Отправить</button>
+        <button class="btn btn-secondary" style="margin-top:0" id="agents-clear">Очистить историю</button>
+      </div>
+      <div class="status-line" id="agents-status"></div>
+      <div id="agents-thinking"></div>
+
+      <div class="stats">
+        <div class="stat"><div class="k">Запрос</div><div class="v" id="agents-stat-sent">—</div></div>
+        <div class="stat"><div class="k">Время «размышления»</div><div class="v" id="agents-stat-time">—</div></div>
+        <div class="stat"><div class="k">Контекст (промпт)</div><div class="v" id="agents-stat-prompt">—</div></div>
+        <div class="stat"><div class="k">Всего токенов</div><div class="v" id="agents-stat-total">—</div></div>
+      </div>
+
+      <div class="toggle-header" id="agents-request-toggle" data-target="agents-request-wrap">
+        Показать сырой запрос (что реально уходит в нейросеть)
+        <span class="toggle-chevron">∨</span>
+      </div>
+      <pre class="request-json" id="agents-request-wrap" hidden>Выберите сценарий и отправьте запрос.</pre>
     </div>
 
   </div><!-- /tab-body -->
@@ -572,6 +676,16 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+function showThinking(holderId, thinking) {
+  const el = $(holderId);
+  if (!el) return;
+  if (!thinking) { el.innerHTML = ''; return; }
+  el.innerHTML = `<details class="thinking">
+    <summary>Размышления модели <span style="opacity:.6;font-weight:normal">(${thinking.length} симв.)</span></summary>
+    <pre>${escapeHtml(thinking)}</pre>
+  </details>`;
+}
+
 function showRawRequest(tabId, body) {
   const pre    = $(tabId + '-request-wrap');
   const toggle = $(tabId + '-request-toggle');
@@ -594,6 +708,34 @@ async function postJSON(url, body) {
     body: JSON.stringify(body),
   });
   return resp.json();
+}
+
+// SSE-поток: сервер шлёт события request → (tool_step*) → response | error.
+// Событие «request» приходит ДО обращения сервера к нейросети.
+async function postStream(url, body, handlers) {
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n\n')) !== -1) {
+      const raw = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 2);
+      if (!raw.startsWith('data: ')) continue;
+      try {
+        const evt = JSON.parse(raw.slice(6));
+        if (handlers[evt.type]) handlers[evt.type](evt);
+      } catch (_) {}
+    }
+  }
 }
 
 // ===== ВКЛАДКА 1: МОДЕЛИ =====
@@ -634,11 +776,26 @@ $('models-btn').addEventListener('click', async () => {
   }
 });
 
-$('models-list').addEventListener('click', e => {
+$('models-list').addEventListener('click', async e => {
   const chip = e.target.closest('[data-model]');
   if (!chip) return;
-  $('model').value = chip.dataset.model;
-  setStatus('models-status', '✓ Выбрана модель: ' + chip.dataset.model, 'ok');
+  const modelName = chip.dataset.model;
+  $('model').value = modelName;
+  setStatus('models-status', '✓ Выбрана модель: ' + modelName, 'ok');
+
+  const infoEl = $('models-context-info');
+  infoEl.textContent = 'Запрашиваю размер контекста…';
+  try {
+    const data = await postJSON('/api/model-info', { address: getAddress(), model: modelName });
+    if (data.ok && data.context_length) {
+      const formatted = data.context_length.toLocaleString('ru-RU');
+      infoEl.innerHTML = `Контекстное окно: <strong style="color:var(--text)">${formatted} токенов</strong>`;
+    } else {
+      infoEl.textContent = 'Размер контекста недоступен (не Ollama?)';
+    }
+  } catch (_) {
+    infoEl.textContent = '';
+  }
 });
 
 // ===== ВКЛАДКА 2: СТЕНДЭЛОН =====
@@ -658,20 +815,22 @@ $('standalone-btn').addEventListener('click', async () => {
   setStatus('standalone-status', 'Запрос отправлен, нейросеть думает…', '');
 
   try {
-    const data = await postJSON('/api/chat', { address, model, prompt, temperature: temp });
-
-    if (!data.ok) {
-      setStatus('standalone-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
-      return;
-    }
-
-    const answerEl = $('standalone-answer');
-    answerEl.textContent = data.answer || '(пустой ответ)';
-    answerEl.classList.remove('empty');
-
-    if (data.request) showRawRequest('standalone', data.request.body);
-    updateStats('standalone', data);
-    setStatus('standalone-status', '✓ Ответ получен · модель: ' + (data.model || model), 'ok');
+    await postStream('/api/chat', { address, model, prompt, temperature: temp }, {
+      request(evt) {
+        showRawRequest('standalone', evt.body);
+      },
+      response(evt) {
+        showThinking('standalone-thinking', evt.thinking);
+        const answerEl = $('standalone-answer');
+        answerEl.textContent = evt.answer || '(пустой ответ)';
+        answerEl.classList.remove('empty');
+        updateStats('standalone', evt);
+        setStatus('standalone-status', '✓ Ответ получен · модель: ' + (evt.model || model), 'ok');
+      },
+      error(evt) {
+        setStatus('standalone-status', '✗ ' + (evt.error || 'Ошибка') + (evt.detail ? '\n' + evt.detail : ''), 'err');
+      },
+    });
   } catch (err) {
     setStatus('standalone-status', '✗ ' + fetchHint(err), 'err');
   } finally {
@@ -719,21 +878,23 @@ $('history-btn').addEventListener('click', async () => {
   setStatus('history-status', 'Запрос отправлен, нейросеть думает…', '');
 
   try {
-    const data = await postJSON('/api/chat', { address, model, messages: historyMessages, temperature: temp });
-
-    if (!data.ok) {
-      historyMessages.pop();
-      renderHistory();
-      setStatus('history-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
-      return;
-    }
-
-    historyMessages.push({ role: 'assistant', content: data.answer || '' });
-    renderHistory();
-
-    if (data.request) showRawRequest('history', data.request.body);
-    updateStats('history', data);
-    setStatus('history-status', '✓ Ответ получен · модель: ' + (data.model || model), 'ok');
+    await postStream('/api/chat', { address, model, messages: historyMessages, temperature: temp }, {
+      request(evt) {
+        showRawRequest('history', evt.body);
+      },
+      response(evt) {
+        showThinking('history-thinking', evt.thinking);
+        historyMessages.push({ role: 'assistant', content: evt.answer || '' });
+        renderHistory();
+        updateStats('history', evt);
+        setStatus('history-status', '✓ Ответ получен · модель: ' + (evt.model || model), 'ok');
+      },
+      error(evt) {
+        historyMessages.pop();
+        renderHistory();
+        setStatus('history-status', '✗ ' + (evt.error || 'Ошибка') + (evt.detail ? '\n' + evt.detail : ''), 'err');
+      },
+    });
   } catch (err) {
     historyMessages.pop();
     renderHistory();
@@ -756,36 +917,232 @@ $('history-clear').addEventListener('click', () => {
 
 // ===== ВКЛАДКА 4: АГЕНТЫ =====
 let agentFiles = [];
-const selectedAgents = new Set();
+const selectedRoles = new Set();
+let agentMessages = [];
 
-async function loadAgents() {
+async function loadRoles() {
   try {
-    const resp = await fetch('/api/agents');
+    const resp = await fetch('/api/roles');
     const data = await resp.json();
     agentFiles = (data.ok && data.files) || [];
   } catch (_) {
     agentFiles = [];
   }
-  renderFileButtons('agents', agentFiles, selectedAgents, 'Агент: ');
+  renderFileButtons('roles', agentFiles, selectedRoles, 'Агент: ');
+}
+
+function renderAgentHistory() {
+  const container = $('roles-chat');
+  if (!agentMessages.length) {
+    container.innerHTML = '<span class="chat-empty">Диалог пока пуст.</span>';
+    return;
+  }
+  container.innerHTML = agentMessages.map(msg => {
+    const label = msg.role === 'user' ? 'Вы' : 'Нейросеть';
+    return '<div class="chat-msg ' + escapeHtml(msg.role) + '">'
+      + '<span class="chat-role">' + label + '</span>'
+      + '<div class="chat-text">' + escapeHtml(msg.content) + '</div>'
+      + '</div>';
+  }).join('');
+  container.scrollTop = container.scrollHeight;
+}
+
+$('roles-btn').addEventListener('click', async () => {
+  const address = getAddress(), model = getModel();
+  const promptEl = $('roles-prompt');
+  const prompt  = promptEl.value;
+  const temp    = parseFloat($('roles-temp').value) || 0.7;
+
+  if (!address) { setStatus('roles-status', 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
+  if (!model)   { setStatus('roles-status', 'Укажите название модели наверху.', 'err'); return; }
+  if (!prompt.trim()) { setStatus('roles-status', 'Введите промпт.', 'err'); return; }
+
+  agentMessages.push({ role: 'user', content: prompt });
+  renderAgentHistory();
+  promptEl.value = '';
+
+  const messages = [];
+  if (selectedRoles.size > 0) {
+    const combined = [...selectedRoles].map(i => agentFiles[i].content).join('\n\n---\n\n');
+    messages.push({ role: 'system', content: combined });
+  }
+  messages.push(...agentMessages);
+
+  const btn = $('roles-btn');
+  btn.disabled = true;
+  $('roles-stat-sent').textContent = new Date().toLocaleTimeString();
+  $('roles-stat-time').textContent = '…';
+  setStatus('roles-status', 'Запрос отправлен, нейросеть думает…', '');
+
+  try {
+    await postStream('/api/chat', { address, model, messages, temperature: temp }, {
+      request(evt) {
+        showRawRequest('roles', evt.body);
+      },
+      response(evt) {
+        showThinking('roles-thinking', evt.thinking);
+        agentMessages.push({ role: 'assistant', content: evt.answer || '' });
+        renderAgentHistory();
+        updateStats('roles', evt);
+        setStatus('roles-status', '✓ Ответ получен · модель: ' + (evt.model || model), 'ok');
+      },
+      error(evt) {
+        agentMessages.pop();
+        renderAgentHistory();
+        setStatus('roles-status', '✗ ' + (evt.error || 'Ошибка') + (evt.detail ? '\n' + evt.detail : ''), 'err');
+      },
+    });
+  } catch (err) {
+    agentMessages.pop();
+    renderAgentHistory();
+    setStatus('roles-status', '✗ ' + fetchHint(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('roles-clear').addEventListener('click', () => {
+  agentMessages = [];
+  renderAgentHistory();
+  setStatus('roles-status', '', '');
+  ['roles-stat-sent','roles-stat-time','roles-stat-prompt','roles-stat-total']
+    .forEach(id => { $(id).textContent = '—'; });
+  const wrap = $('roles-request-wrap');
+  wrap.hidden = true;
+  $('roles-request-toggle').classList.remove('open');
+});
+
+// ===== ВКЛАДКА: МЕХАНИКА =====
+async function loadLlm() {
+  const container = $('llm-images');
+  try {
+    const resp = await fetch('/api/llm');
+    const data = await resp.json();
+    const images = (data.ok && data.images) || [];
+    if (!images.length) {
+      container.innerHTML = '<span style="color:var(--muted);font-size:13px">Добавьте картинки в папку images/</span>';
+      return;
+    }
+    container.innerHTML = images.map(src =>
+      '<img src="' + src + '" style="max-width:100%;border-radius:8px;display:block;cursor:zoom-in" data-lightbox>'
+    ).join('');
+    container.querySelectorAll('[data-lightbox]').forEach(img => {
+      img.addEventListener('click', () => {
+        document.getElementById('lightbox-img').src = img.src;
+        document.getElementById('lightbox').classList.add('open');
+      });
+    });
+  } catch (_) {
+    container.innerHTML = '<span style="color:var(--muted);font-size:13px">Ошибка загрузки.</span>';
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('lightbox').addEventListener('click', () => {
+    document.getElementById('lightbox').classList.remove('open');
+    document.getElementById('lightbox-img').src = '';
+  });
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    document.getElementById('lightbox').classList.remove('open');
+    document.getElementById('lightbox-img').src = '';
+  }
+});
+
+// ===== ВКЛАДКА: АГЕНТЫ =====
+let agentsFiles = [];
+const selectedAgents = new Set();
+let agentsMessages = [];
+
+async function loadAgents() {
+  try {
+    const resp = await fetch('/api/agents');
+    const data = await resp.json();
+    agentsFiles = (data.ok && data.files) || [];
+  } catch (_) {
+    agentsFiles = [];
+  }
+  renderFileButtons('agents', agentsFiles, selectedAgents, 'Агент: ');
+}
+
+function renderAgentsHistory() {
+  const container = $('agents-chat');
+  if (!agentsMessages.length) {
+    container.innerHTML = '<span class="chat-empty">Диалог пока пуст.</span>';
+    return;
+  }
+  container.innerHTML = agentsMessages.map(msg => {
+    const label = msg.role === 'user' ? 'Вы' : 'Нейросеть';
+    return '<div class="chat-msg ' + escapeHtml(msg.role) + '">'
+      + '<span class="chat-role">' + label + '</span>'
+      + '<div class="chat-text">' + escapeHtml(msg.content) + '</div>'
+      + '</div>';
+  }).join('');
+  container.scrollTop = container.scrollHeight;
 }
 
 $('agents-btn').addEventListener('click', async () => {
   const address = getAddress(), model = getModel();
-  const prompt  = $('agents-prompt').value;
+  const promptEl = $('agents-prompt');
+  const prompt  = promptEl.value;
   const temp    = parseFloat($('agents-temp').value) || 0.7;
 
   if (!address) { setStatus('agents-status', 'Укажите адрес и порт нейросети наверху.', 'err'); return; }
   if (!model)   { setStatus('agents-status', 'Укажите название модели наверху.', 'err'); return; }
   if (!prompt.trim()) { setStatus('agents-status', 'Введите промпт.', 'err'); return; }
 
+  agentsMessages.push({ role: 'user', content: prompt });
+  renderAgentsHistory();
+  promptEl.value = '';
+
   const messages = [];
   if (selectedAgents.size > 0) {
-    const combined = [...selectedAgents].map(i => agentFiles[i].content).join('\n\n---\n\n');
+    const combined = [...selectedAgents].map(i => agentsFiles[i].content).join('\n\n---\n\n');
     messages.push({ role: 'system', content: combined });
   }
-  messages.push({ role: 'user', content: prompt });
+  messages.push(...agentsMessages);
 
-  await sendWithMessages('agents', { address, model, messages, temperature: temp });
+  const btn = $('agents-btn');
+  btn.disabled = true;
+  $('agents-stat-sent').textContent = new Date().toLocaleTimeString();
+  $('agents-stat-time').textContent = '…';
+  setStatus('agents-status', 'Запрос отправлен, нейросеть думает…', '');
+
+  try {
+    await postStream('/api/chat', { address, model, messages, temperature: temp }, {
+      request(evt) { showRawRequest('agents', evt.body); },
+      response(evt) {
+        showThinking('agents-thinking', evt.thinking);
+        agentsMessages.push({ role: 'assistant', content: evt.answer || '' });
+        renderAgentsHistory();
+        updateStats('agents', evt);
+        setStatus('agents-status', '✓ Ответ получен · модель: ' + (evt.model || model), 'ok');
+      },
+      error(evt) {
+        agentsMessages.pop();
+        renderAgentsHistory();
+        setStatus('agents-status', '✗ ' + (evt.error || 'Ошибка') + (evt.detail ? '\n' + evt.detail : ''), 'err');
+      },
+    });
+  } catch (err) {
+    agentsMessages.pop();
+    renderAgentsHistory();
+    setStatus('agents-status', '✗ ' + fetchHint(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('agents-clear').addEventListener('click', () => {
+  agentsMessages = [];
+  renderAgentsHistory();
+  setStatus('agents-status', '', '');
+  ['agents-stat-sent','agents-stat-time','agents-stat-prompt','agents-stat-total']
+    .forEach(id => { $(id).textContent = '—'; });
+  const wrap = $('agents-request-wrap');
+  wrap.hidden = true;
+  $('agents-request-toggle').classList.remove('open');
 });
 
 // ===== ВКЛАДКА 5: ИНСТРУМЕНТЫ =====
@@ -816,7 +1173,10 @@ $('tools-btn').addEventListener('click', async () => {
   btn.disabled = true;
   $('tools-stat-sent').textContent = new Date().toLocaleTimeString();
   $('tools-stat-time').textContent = '…';
-  $('tools-trace').hidden = true;
+  const traceEl = $('tools-trace');
+  traceEl.hidden = true;
+  traceEl.innerHTML = '';
+  let stepCount = 0;
   setStatus('tools-status', 'Запрос отправлен, нейросеть думает…', '');
 
   const toolSelected = selectedTools.size > 0;
@@ -826,33 +1186,43 @@ $('tools-btn').addEventListener('click', async () => {
     : { address, model, prompt, temperature: temp };
 
   try {
-    const data = await postJSON(endpoint, reqBody);
-
-    if (!data.ok) {
-      setStatus('tools-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
-      return;
-    }
-
-    const answerEl = $('tools-answer');
-    answerEl.textContent = data.answer || '(пустой ответ)';
-    answerEl.classList.remove('empty');
-
-    // Показываем трейс всех шагов
-    const steps = data.steps || (data.tool_call ? [{ tool_call: data.tool_call, tool_result: data.tool_result }] : []);
-    const traceEl = $('tools-trace');
-    if (steps.length > 0) {
-      traceEl.innerHTML = steps.map((s, i) => `
-        <div class="tool-trace-label call">Шаг ${i + 1} — вызов инструмента</div>
-        <pre class="tool-trace-pre call">${escapeHtml(JSON.stringify(s.tool_call, null, 2))}</pre>
-        <div class="tool-trace-label result" style="margin-top:8px">Результат выполнения</div>
-        <pre class="tool-trace-pre result">${escapeHtml(s.tool_result || '(нет результата)')}</pre>
-      `).join('<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px"></div>');
-      traceEl.hidden = false;
-    }
-
-    if (data.request) showRawRequest('tools', data.request.body);
-    updateStats('tools', data);
-    setStatus('tools-status', '✓ Ответ получен · модель: ' + (data.model || model), 'ok');
+    await postStream(endpoint, reqBody, {
+      request(evt) {
+        const step = typeof evt.step === 'number' ? evt.step : 0;
+        const labelEl = $('tools-request-toggle-label');
+        if (step === 0) {
+          labelEl.textContent = 'Запрос 1 к нейросети (исходный)';
+        } else {
+          labelEl.textContent = `Запрос ${step + 1} к нейросети (с результатом инструмента)`;
+        }
+        showRawRequest('tools', evt.body);
+      },
+      tool_step(evt) {
+        if (traceEl.hidden) traceEl.hidden = false;
+        const sep = stepCount > 0 ? '<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px"></div>' : '';
+        const thinkingHtml = evt.thinking
+          ? `<details class="thinking"><summary>Размышления модели <span style="opacity:.6;font-weight:normal">(${evt.thinking.length} симв.)</span></summary><pre>${escapeHtml(evt.thinking)}</pre></details>`
+          : '';
+        traceEl.innerHTML += sep + thinkingHtml + `
+          <div class="tool-trace-label call" style="margin-top:${evt.thinking ? 8 : 0}px">Шаг ${stepCount + 1} — вызов инструмента</div>
+          <pre class="tool-trace-pre call">${escapeHtml(JSON.stringify(evt.tool_call, null, 2))}</pre>
+          <div class="tool-trace-label result" style="margin-top:8px">Результат выполнения</div>
+          <pre class="tool-trace-pre result">${escapeHtml(evt.tool_result || '(нет результата)')}</pre>
+        `;
+        stepCount++;
+      },
+      response(evt) {
+        showThinking('tools-thinking', evt.thinking);
+        const answerEl = $('tools-answer');
+        answerEl.textContent = evt.answer || '(пустой ответ)';
+        answerEl.classList.remove('empty');
+        updateStats('tools', evt);
+        setStatus('tools-status', '✓ Ответ получен · модель: ' + (evt.model || model), 'ok');
+      },
+      error(evt) {
+        setStatus('tools-status', '✗ ' + (evt.error || 'Ошибка') + (evt.detail ? '\n' + evt.detail : ''), 'err');
+      },
+    });
   } catch (err) {
     setStatus('tools-status', '✗ ' + fetchHint(err), 'err');
   } finally {
@@ -869,20 +1239,22 @@ async function sendWithMessages(tabId, reqBody) {
   setStatus(tabId + '-status', 'Запрос отправлен, нейросеть думает…', '');
 
   try {
-    const data = await postJSON('/api/chat', reqBody);
-
-    if (!data.ok) {
-      setStatus(tabId + '-status', '✗ ' + (data.error || 'Ошибка') + (data.detail ? '\n' + data.detail : ''), 'err');
-      return;
-    }
-
-    const answerEl = $(tabId + '-answer');
-    answerEl.textContent = data.answer || '(пустой ответ)';
-    answerEl.classList.remove('empty');
-
-    if (data.request) showRawRequest(tabId, data.request.body);
-    updateStats(tabId, data);
-    setStatus(tabId + '-status', '✓ Ответ получен · модель: ' + (data.model || reqBody.model), 'ok');
+    await postStream('/api/chat', reqBody, {
+      request(evt) {
+        showRawRequest(tabId, evt.body);
+      },
+      response(evt) {
+        showThinking(tabId + '-thinking', evt.thinking);
+        const answerEl = $(tabId + '-answer');
+        answerEl.textContent = evt.answer || '(пустой ответ)';
+        answerEl.classList.remove('empty');
+        updateStats(tabId, evt);
+        setStatus(tabId + '-status', '✓ Ответ получен · модель: ' + (evt.model || reqBody.model), 'ok');
+      },
+      error(evt) {
+        setStatus(tabId + '-status', '✗ ' + (evt.error || 'Ошибка') + (evt.detail ? '\n' + evt.detail : ''), 'err');
+      },
+    });
   } catch (err) {
     setStatus(tabId + '-status', '✗ ' + fetchHint(err), 'err');
   } finally {
@@ -939,8 +1311,12 @@ function fetchHint(err) {
 }
 
 // ===== ИНИЦИАЛИЗАЦИЯ =====
+loadRoles();
+loadLlm();
 loadAgents();
 loadTools();
 </script>
+
+<div id="lightbox"><img id="lightbox-img" src="" alt=""></div>
 </body>
 </html>
