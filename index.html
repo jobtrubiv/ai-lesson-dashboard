@@ -337,6 +337,21 @@
   #lightbox { display:none; position:fixed; inset:0; background:rgba(0,0,0,.88); z-index:1000; cursor:zoom-out; align-items:center; justify-content:center; }
   #lightbox.open { display:flex; }
   #lightbox img { max-width:95vw; max-height:95vh; object-fit:contain; border-radius:6px; box-shadow:0 8px 40px rgba(0,0,0,.6); }
+
+  /* Визуализация logprobs (только вкладка «Промпты») */
+  .lp-box { margin-top: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .lp-head { font-size: 13px; color: var(--text); margin-bottom: 12px; }
+  .lp-row { padding: 6px 0; border-top: 1px solid var(--border); }
+  .lp-row:first-of-type { border-top: none; }
+  .lp-chosen { display: flex; align-items: center; gap: 10px; }
+  .lp-tok { font-family: ui-monospace, monospace; background: var(--panel-2); border: 1px solid var(--accent); color: var(--text);
+            padding: 2px 7px; border-radius: 5px; white-space: pre; min-width: 40px; }
+  .lp-bar { position: relative; flex: 1; height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; min-width: 60px; }
+  .lp-bar > span { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+  .lp-pct { font-variant-numeric: tabular-nums; color: var(--text); min-width: 56px; text-align: right; font-size: 13px; }
+  .lp-alts { margin: 5px 0 2px 0; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .lp-alt { font-family: ui-monospace, monospace; white-space: pre; }
+  .lp-alt b { color: var(--text); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -415,6 +430,8 @@
         <div class="col" style="max-width:160px">
           <label for="standalone-temp">Температура</label>
           <input type="text" id="standalone-temp" value="0.7">
+          <button class="btn btn-secondary" id="standalone-logprobs-btn" style="width:100%;margin-top:8px" disabled
+                  title="Повторяет отправленный промпт с logprobs и показывает вероятность каждого токена">logprobs</button>
         </div>
       </div>
 
@@ -435,6 +452,8 @@
         <span class="toggle-chevron">∨</span>
       </div>
       <pre class="request-json" id="standalone-request-wrap" hidden>Отправьте запрос — здесь появится его тело.</pre>
+
+      <div id="standalone-logprobs-wrap"></div>
     </div>
 
     <!-- ===== ВКЛАДКА 3: ИСТОРИЯ ===== -->
@@ -799,6 +818,9 @@ $('models-list').addEventListener('click', async e => {
 });
 
 // ===== ВКЛАДКА 2: СТЕНДЭЛОН =====
+// Запоминаем последний отправленный запрос — по нему работает кнопка «Вероятности токенов».
+let standaloneLast = null;
+
 $('standalone-btn').addEventListener('click', async () => {
   const address = getAddress(), model = getModel();
   const prompt  = $('standalone-prompt').value;
@@ -826,6 +848,10 @@ $('standalone-btn').addEventListener('click', async () => {
         answerEl.classList.remove('empty');
         updateStats('standalone', evt);
         setStatus('standalone-status', '✓ Ответ получен · модель: ' + (evt.model || model), 'ok');
+        // Запоминаем запрос и разблокируем кнопку вероятностей
+        standaloneLast = { address, model, prompt, temperature: temp };
+        $('standalone-logprobs-btn').disabled = false;
+        $('standalone-logprobs-wrap').innerHTML = '';
       },
       error(evt) {
         setStatus('standalone-status', '✗ ' + (evt.error || 'Ошибка') + (evt.detail ? '\n' + evt.detail : ''), 'err');
@@ -833,6 +859,65 @@ $('standalone-btn').addEventListener('click', async () => {
     });
   } catch (err) {
     setStatus('standalone-status', '✗ ' + fetchHint(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Кнопка «Вероятности токенов» — повторяет последний запрос с logprobs.
+// Делает токены пробелов/переносов видимыми для показа на экране.
+function tokenLabel(t) {
+  if (t === '' || t === undefined || t === null) return '∅';
+  return escapeHtml(t).replace(/\n/g, '↵').replace(/\t/g, '⇥').replace(/ /g, '␣');
+}
+
+function renderLogprobs(data) {
+  const wrap = $('standalone-logprobs-wrap');
+  const tokens = data.tokens || [];
+  if (!tokens.length) {
+    wrap.innerHTML = '<div class="status-line err">Модель не вернула logprobs (эндпоинт их не поддерживает).</div>';
+    return;
+  }
+  const rows = tokens.map(t => {
+    const alts = (t.alternatives || [])
+      .filter(a => a.token !== t.token)
+      .slice(0, 4)
+      .map(a => `<span class="lp-alt">${tokenLabel(a.token)} <b>${a.prob ?? '—'}%</b></span>`)
+      .join('');
+    const pct = t.prob ?? 0;
+    return `<div class="lp-row">
+      <div class="lp-chosen">
+        <span class="lp-tok">${tokenLabel(t.token)}</span>
+        <span class="lp-bar"><span style="width:${pct}%"></span></span>
+        <span class="lp-pct">${t.prob ?? '—'}%</span>
+      </div>
+      ${alts ? `<div class="lp-alts">рядом были: ${alts}</div>` : ''}
+    </div>`;
+  }).join('');
+  wrap.innerHTML = `<div class="lp-box">
+    <div class="lp-head">Как модель выбирала каждый токен ответа
+      <span style="opacity:.6">(вероятность выбранного токена и ближайшие альтернативы; ␣ — пробел, ↵ — перенос строки)</span>
+    </div>
+    ${rows}
+  </div>`;
+}
+
+$('standalone-logprobs-btn').addEventListener('click', async () => {
+  if (!standaloneLast) return;
+  const btn = $('standalone-logprobs-btn');
+  btn.disabled = true;
+  const wrap = $('standalone-logprobs-wrap');
+  wrap.innerHTML = '<div class="status-line">Повторяю запрос с logprobs…</div>';
+  try {
+    const data = await postJSON('/api/logprobs', standaloneLast);
+    if (!data.ok) {
+      wrap.innerHTML = '<div class="status-line err">✗ ' + escapeHtml(data.error || 'Ошибка')
+        + (data.detail ? '\n' + escapeHtml(data.detail) : '') + '</div>';
+      return;
+    }
+    renderLogprobs(data);
+  } catch (err) {
+    wrap.innerHTML = '<div class="status-line err">✗ ' + escapeHtml(fetchHint(err)) + '</div>';
   } finally {
     btn.disabled = false;
   }

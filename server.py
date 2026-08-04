@@ -22,6 +22,7 @@
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -197,6 +198,67 @@ def get_model_info(payload: dict) -> dict:
     return {
         "ok": True,
         "context_length": context_length,
+        "elapsed_seconds": round(elapsed, 3),
+    }
+
+
+def get_logprobs(payload: dict) -> dict:
+    """Повторяет одиночный запрос с logprobs и возвращает вероятность каждого
+    сгенерированного токена и ближайшие альтернативы. Только для вкладки «Промпты»."""
+    base_url    = normalize_base_url(payload.get("address", ""))
+    model       = (payload.get("model") or "").strip() or "default"
+    api_key     = (payload.get("api_key") or "").strip()
+    temperature = payload.get("temperature", 0.7)
+    prompt      = payload.get("prompt", "")
+
+    url  = base_url + "/v1/chat/completions"
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+        "stream": False,
+        "logprobs": True,
+        "top_logprobs": 5,
+        "max_tokens": 128,   # ограничиваем длину, чтобы таблица вероятностей была читаемой
+    }
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+
+    data_bytes = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data_bytes, headers=headers, method="POST")
+    started = time.perf_counter()
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+    elapsed = time.perf_counter() - started
+
+    choices = result.get("choices") or []
+    content = ((choices[0].get("logprobs") or {}).get("content") or []) if choices else []
+
+    def to_percent(logprob):
+        try:
+            return round(math.exp(logprob) * 100, 2)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    tokens = []
+    for item in content:
+        alts = []
+        for alt in (item.get("top_logprobs") or []):
+            alts.append({"token": alt.get("token", ""), "prob": to_percent(alt.get("logprob"))})
+        tokens.append({
+            "token": item.get("token", ""),
+            "prob":  to_percent(item.get("logprob")),
+            "alternatives": alts,
+        })
+
+    answer = (choices[0].get("message") or {}).get("content") or "" if choices else ""
+    log(f"  ✓ logprobs: {len(tokens)} токен(ов) за {round(elapsed, 3)} с")
+    return {
+        "ok": True,
+        "model": result.get("model", model),
+        "answer": answer,
+        "tokens": tokens,
         "elapsed_seconds": round(elapsed, 3),
     }
 
@@ -533,7 +595,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, "Не найдено")
 
     def do_POST(self):
-        if self.path not in ("/api/chat", "/api/models", "/api/tool-chat", "/api/model-info"):
+        if self.path not in ("/api/chat", "/api/models", "/api/tool-chat", "/api/model-info", "/api/logprobs"):
             self.send_error(404, "Не найдено")
             return
 
@@ -580,6 +642,30 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(result)
             except Exception:
                 self._send_json({"ok": False, "context_length": None})
+
+        elif self.path == "/api/logprobs":
+            try:
+                self._send_json(get_logprobs(payload))
+            except urllib.error.HTTPError as e:
+                detail = ""
+                try:
+                    detail = e.read().decode("utf-8")
+                except Exception:
+                    pass
+                log(f"  ✗ HTTP {e.code} {e.reason} от нейросети\n{detail}")
+                self._send_json(
+                    {"ok": False, "error": f"Нейросеть вернула HTTP {e.code}: {e.reason}", "detail": detail},
+                    status=200,
+                )
+            except urllib.error.URLError as e:
+                log(f"  ✗ Не достучались до нейросети: {e.reason}")
+                self._send_json(
+                    {"ok": False, "error": f"Не удалось подключиться к нейросети: {e.reason}"},
+                    status=200,
+                )
+            except Exception as e:
+                log("  ✗ Внутренняя ошибка:\n" + traceback.format_exc())
+                self._send_json({"ok": False, "error": str(e)}, status=200)
 
         elif self.path == "/api/chat":
             self._handle_chat_stream(payload)
